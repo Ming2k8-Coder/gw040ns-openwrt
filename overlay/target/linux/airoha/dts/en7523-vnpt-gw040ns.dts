@@ -443,7 +443,7 @@
 			read-only;
 		};
 
-		partition@1ec0000 {
+		tclinux_slave: partition@1ec0000 {
 			label = "tclinux_slave";	/* slot B -- OpenWrt target (30 MiB) */
 			reg = <0x01ec0000 0x01e00000>;
 			compatible = "denx,fit";
@@ -491,15 +491,15 @@
 		};
 
 		/*
-		 * Isolated 256 KiB tail of stock reservearea (0x06fc0000..0x07000000,
-		 * immediately before the 16 MiB Airoha BMT pool). Verified against
-		 * live mtd0.bin U-Boot (get_boot_flag_addr) & mtd11.bin: contains ONLY
-		 * the 1-byte ASCII bootflag at offset 0 ('0'=stock tclinux, '1'=tclinux_slave).
-		 * Keeping it separate allows safe A/B rollback without unlocking calibration.
+		 * Isolated single 128 KiB eraseblock (0x06fc0000..0x06fe0000) of stock
+		 * reservearea. Verified against live mtd0.bin U-Boot (get_boot_flag_addr)
+		 * and mtd11.bin: contains ONLY the 1-byte ASCII bootflag at offset 0
+		 * ('0'=stock tclinux, '1'=tclinux_slave). Remaining 128 KiB tail
+		 * (0x06fe0000..0x07000000) stays untouched before the 16 MiB BMT pool.
 		 */
 		bootflag: partition@6fc0000 {
 			label = "bootflag";
-			reg = <0x06fc0000 0x00040000>;
+			reg = <0x06fc0000 0x00020000>;
 		};
 	};
 };

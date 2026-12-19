@@ -41,6 +41,11 @@ define Build/vnpt-hdr2-finalize
 	python3 -c 'import struct,sys,zlib; p=sys.argv[1]; d=bytearray(open(p,"rb").read()); assert d[:4]==b"HDR2"; body=bytes(d[0x100:]); crc=(~zlib.crc32(body))&0xffffffff; hdr=bytearray(0x100); struct.pack_into("<4sIII",hdr,0,b"HDR2",0x100,len(d),crc); hdr[0x10:0x1f]=b"G040E5VN0T0203\n"; hdr[0x30:0x40]=b"000_010_000_000\n"; d[:0x100]=hdr; open(p,"wb").write(d)' $@
 endef
 
+define Build/vnpt-gw040ns-fit-ramboot
+	$(call Image/BuildDTB,../dts/en7523-vnpt-gw040ns-ramboot.dts,$(KDIR)/image-en7523-vnpt-gw040ns-ramboot.dtb)
+	python3 -c 'import os,sys,subprocess; k,dtb,out=sys.argv[1:4]; d=out+".dummyfs"; open(d,"wb").write(b"\x00\x00\x00\x00"); its=out+".its"; open(its,"w").write(f"""/dts-v1/;\n/ {{\n\tdescription = "OpenWrt VNPT GW040-NS Safe RAM-Boot FIT (All MTD Read-Only)";\n\t#address-cells = <1>;\n\timages {{\n\t\tfdt@1 {{\n\t\t\tdescription = "VNPT GW040-NS RAM-Boot Device Tree (All MTD Read-Only)";\n\t\t\tdata = /incbin/("{dtb}");\n\t\t\ttype = "flat_dt";\n\t\t\tarch = "arm";\n\t\t\tcompression = "none";\n\t\t\thash@1 {{ algo = "sha1"; }};\n\t\t}};\n\t\tkernel@1 {{\n\t\t\tdescription = "OpenWrt Linux Kernel (Safe RAM-Boot)";\n\t\t\tdata = /incbin/("{k}");\n\t\t\ttype = "kernel";\n\t\t\tarch = "arm";\n\t\t\tos = "linux";\n\t\t\tcompression = "lzma";\n\t\t\tload = <$(KERNEL_LOADADDR)>;\n\t\t\tentry = <$(KERNEL_LOADADDR)>;\n\t\t\thash@1 {{ algo = "sha1"; }};\n\t\t}};\n\t\tfilesystem@1 {{\n\t\t\tdescription = "OpenWrt RootFS Marker";\n\t\t\tdata = /incbin/("{d}");\n\t\t\ttype = "filesystem";\n\t\t\tarch = "arm";\n\t\t\tos = "linux";\n\t\t\tcompression = "none";\n\t\t\thash@1 {{ algo = "sha1"; }};\n\t\t}};\n\t}};\n\tconfigurations {{\n\t\tdefault = "conf@1";\n\t\tconf@1 {{\n\t\t\tdescription = "OpenWrt GW040-NS RAM-Boot";\n\t\t\tfdt = "fdt@1";\n\t\t\tkernel = "kernel@1";\n\t\t\tfilesystem = "filesystem@1";\n\t\t}};\n\t}};\n}};\n"""); subprocess.check_call(["$(STAGING_DIR_HOST)/bin/mkimage","-f",its,out+".new"]); os.replace(out+".new",out); os.remove(d); os.remove(its)' $@ $(KDIR)/image-en7523-vnpt-gw040ns-ramboot.dtb $@
+endef
+
 define Device/vnpt_gw040-ns
   DEVICE_VENDOR := VNPT
   DEVICE_MODEL := iGate GW040-NS
@@ -48,7 +53,7 @@ define Device/vnpt_gw040-ns
   SUPPORTED_DEVICES += vnpt,gw040-ns
   IMAGE_SIZE := 30720k
   KERNEL = kernel-bin | lzma | vnpt-gw040ns-fit
-  KERNEL_INITRAMFS = kernel-bin | lzma | vnpt-gw040ns-fit
+  KERNEL_INITRAMFS = kernel-bin | lzma | vnpt-gw040ns-fit-ramboot
   IMAGE/sysupgrade.bin := append-kernel | vnpt-hdr2-prefix | pad-to 128k | \
 	append-rootfs | pad-rootfs | vnpt-hdr2-finalize | append-metadata
   DEVICE_PACKAGES := kmod-mt7915e kmod-mt7915-firmware kmod-mt7916-firmware \

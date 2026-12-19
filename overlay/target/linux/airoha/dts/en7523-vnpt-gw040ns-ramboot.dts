@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * Safe RAM-boot (initramfs) Device Tree for VNPT iGate GW040-NS.
+ *
+ * Inherits the full GW040-NS hardware tree and forces EVERY SPI-NAND
+ * partition strictly read-only (including tclinux_slave and bootflag)
+ * so RAM-boot testing cannot modify flash even by accident.
+ */
+#include "en7523-vnpt-gw040ns.dts"
+
+&tclinux_slave {
+	read-only;
+};
+
+&bootflag {
+	read-only;
+};

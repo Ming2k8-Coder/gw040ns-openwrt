@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
 """
-Offline verifier for VNPT iGate GW040-NS OpenWrt sysupgrade images.
-Validates exact compatibility with stock U-Boot (G040E500000003) and OpenWrt mtdsplit_fit:
-  1. 256-byte HDR2 header + inverted CRC32 (matches U-Boot Verify image / TFTP recovery)
-  2. FIT at +0x100 containing fdt@1, kernel@1 (LZMA @ 0x80208000), filesystem@1, conf@1
-  3. U-Boot 0x800 tail-read margin after filesystem@1
-  4. Embedded DTB safety checks (openwrt,fit-offset=<0x100>, read-only stock partitions,
-     reservearea=0x06dc0000/0x200000, bootflag=0x06fc0000/0x40000, bob@140477)
-  5. Kernel LZMA decompression + mangled_rootblock= + en7523_offload
-  6. SquashFS ('hsqs') aligned at exact 128 KiB SPI-NAND eraseblock boundary
+Strict offline verifier for VNPT iGate GW040-NS OpenWrt images.
+Supports BOTH:
+  - Production sysupgrade.bin (default):
+      1. 256-byte HDR2 header + inverted CRC32 (matches stock U-Boot Verify image)
+      2. FIT at +0x100 containing fdt@1, kernel@1 (LZMA @ 0x80208000), filesystem@1, conf@1
+      3. U-Boot 0x800 tail-read margin after filesystem@1
+      4. Hard RAM decompression overlap check: (0x80208000 + decomp_size) < 0x81800000 (21.97 MiB)
+      5. Embedded DTB safety checks (openwrt,fit-offset=<0x100>, 7 stock partitions read-only,
+         reservearea=0x06dc0000/0x200000, single-eraseblock bootflag=0x06fc0000/0x20000, bob@140477)
+      6. SquashFS ('hsqs') aligned at exact 128 KiB SPI-NAND eraseblock boundary
+  - Safe RAM-boot initramfs (--initramfs):
+      1. FIT at +0x00 containing fdt@1, kernel@1 (LZMA @ 0x80208000), filesystem@1, conf@1
+      2. Hard RAM decompression overlap check: (0x80208000 + decomp_size) < 0x81800000 (21.97 MiB)
+      3. Embedded DTB safety check: ALL 9 SPI-NAND partitions strictly read-only
+         (including tclinux_slave and bootflag) so RAM testing cannot touch flash.
 """
+import argparse
 import hashlib
 import lzma
 import re
@@ -18,6 +25,24 @@ import subprocess
 import sys
 import tempfile
 import zlib
+
+UBOOT_LOADADDR = 0x81800000
+KERNEL_LOADADDR = 0x80208000
+MAX_DECOMP_SIZE = UBOOT_LOADADDR - KERNEL_LOADADDR  # 23,035,904 B (21.97 MiB)
+
+PROTECTED_STOCK_PARTS = (
+    "partition@0",        # bootloader
+    "partition@80000",    # romfile
+    "partition@c0000",    # tclinux (Slot A stock)
+    "partition@3cc0000",  # config
+    "partition@3dc0000",  # userdata
+    "partition@47c0000",  # safedata
+    "partition@6dc0000",  # reservearea (MT7916 EEPROM + EN7571 BoB)
+)
+ALL_NAND_PARTS = PROTECTED_STOCK_PARTS + (
+    "partition@1ec0000",  # tclinux_slave (Slot B)
+    "partition@6fc0000",  # bootflag (single 128 KiB eraseblock)
+)
 
 
 def get_cstr(buf: bytes, off: int) -> str:
@@ -53,12 +78,83 @@ def parse_fit_images(fit_bytes: bytes) -> dict:
     return images
 
 
-def main() -> None:
-    if len(sys.argv) != 2:
-        print(f"Usage: {sys.argv[0]} <sysupgrade.bin>", file=sys.stderr)
-        sys.exit(2)
+def verify_fit_common(fit_bytes: bytes, is_initramfs: bool) -> tuple[bytes, bytes]:
+    images = parse_fit_images(fit_bytes)
+    for node in ("fdt@1", "kernel@1", "filesystem@1"):
+        assert node in images and "data" in images[node], f"Missing FIT subimage {node}"
+        if "hash_value" in images[node]:
+            got_sha1 = hashlib.sha1(images[node]["data"]).digest()
+            assert got_sha1 == images[node]["hash_value"], f"SHA-1 mismatch on {node}"
 
-    data = open(sys.argv[1], "rb").read()
+    load_addr = struct.unpack(">I", images["kernel@1"]["load"])[0]
+    entry_addr = struct.unpack(">I", images["kernel@1"]["entry"])[0]
+    assert load_addr == KERNEL_LOADADDR and entry_addr == KERNEL_LOADADDR, (
+        f"Wrong kernel load/entry: {load_addr:#x}/{entry_addr:#x}"
+    )
+
+    # U-Boot 0x800 tail-read margin after filesystem@1
+    _, off_strings = struct.unpack(">II", fit_bytes[8:16])
+    pos_fs = fit_bytes.rfind(b"filesystem@1\x00", 0, off_strings)
+    tail_len = off_strings - pos_fs
+    assert tail_len <= 0x800, f"FIT tail after filesystem@1 ({tail_len} B) exceeds U-Boot 0x800 read"
+    print(f"[PASS] FIT ({len(fit_bytes):#x} B): fdt@1, kernel@1 (0x80208000), filesystem@1 SHA-1 OK (tail={tail_len} B <= 2048 B)")
+
+    # Hard RAM decompression overlap check against default U-Boot loadaddr 0x81800000
+    kraw = lzma.decompress(images["kernel@1"]["data"])
+    end_addr = load_addr + len(kraw)
+    margin = UBOOT_LOADADDR - end_addr
+    assert end_addr < UBOOT_LOADADDR, (
+        f"RAM OVERLAP! Decompressed kernel {len(kraw):,} B ends at {end_addr:#x} >= loadaddr {UBOOT_LOADADDR:#x} "
+        f"(exceeds limit by {-margin:,} B)"
+    )
+    assert b"mangled_rootblock=" in kraw, "CONFIG_MANGLE_BOOTARGS missing from kernel"
+    assert b"en7523_offload" in kraw, "R5 en7523_offload missing from kernel"
+    print(
+        f"[PASS] RAM bounds: {load_addr:#x}..{end_addr:#x} ({len(kraw)/1048576:.2f} MiB) "
+        f"< loadaddr {UBOOT_LOADADDR:#x} (margin +{margin/1048576:.2f} MiB)"
+    )
+
+    # Embedded DTB safety checks
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".dtb") as f:
+            f.write(images["fdt@1"]["data"])
+            f.flush()
+            dts = subprocess.check_output(
+                ["dtc", "-I", "dtb", "-O", "dts", f.name], stderr=subprocess.DEVNULL
+            ).decode()
+        assert "openwrt,fit-offset = <0x100>;" in dts
+        assert "0x6dc0000 0x200000" in dts
+        assert "0x6fc0000 0x20000" in dts, "bootflag must be single 128 KiB eraseblock (0x20000)"
+        assert "0x140477 0x200" in dts
+        req_ro = ALL_NAND_PARTS if is_initramfs else PROTECTED_STOCK_PARTS
+        for part in req_ro:
+            m = re.search(rf"{part}\s*\{{[^}}]+\}}", dts)
+            assert m and "read-only;" in m.group(0), f"{part} is NOT read-only!"
+        if is_initramfs:
+            print("[PASS] Embedded DTB (RAM-boot): ALL 9 SPI-NAND partitions strictly read-only!")
+        else:
+            print("[PASS] Embedded DTB (Sysupgrade): 7 stock parts read-only, bootflag=128 KiB (0x20000), BoB@140477")
+    except FileNotFoundError:
+        print("[SKIP] dtc not installed; skipped DTB decompile check")
+
+    return images["fdt@1"]["data"], kraw
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Verify GW040-NS OpenWrt HDR2-FIT / initramfs images")
+    ap.add_argument("--initramfs", action="store_true", help="Verify RAM-boot initramfs FIT image")
+    ap.add_argument("image", help="Path to sysupgrade.bin or initramfs-kernel.bin")
+    args = ap.parse_args()
+
+    data = open(args.image, "rb").read()
+
+    if args.initramfs:
+        fit_magic, fit_size = struct.unpack(">II", data[:8])
+        assert fit_magic == 0xD00DFEED, f"Expected FIT magic at 0x0, got {fit_magic:#x}"
+        verify_fit_common(data[:fit_size], is_initramfs=True)
+        print(f"[PASS] Safe RAM-boot initramfs verified ({len(data):,} B, 0 RAM overlap, 100% MTD read-only)")
+        return
+
     max_slot = 30 * 1024 * 1024
     assert len(data) < max_slot, f"Image {len(data)} exceeds 30 MiB tclinux_slave slot"
 
@@ -75,62 +171,9 @@ def main() -> None:
     fit_magic, fit_size = struct.unpack(">II", data[0x100:0x108])
     assert fit_magic == 0xD00DFEED, f"Expected FIT magic at +0x100, got {fit_magic:#x}"
     assert fit_size > 0x80000, f"FIT size {fit_size:#x} must exceed 0x80000 for mtdsplit_fit"
-    fit_bytes = data[0x100 : 0x100 + fit_size]
+    verify_fit_common(data[0x100 : 0x100 + fit_size], is_initramfs=False)
 
-    images = parse_fit_images(fit_bytes)
-    for node in ("fdt@1", "kernel@1", "filesystem@1"):
-        assert node in images and "data" in images[node], f"Missing FIT subimage {node}"
-        if "hash_value" in images[node]:
-            got_sha1 = hashlib.sha1(images[node]["data"]).digest()
-            assert got_sha1 == images[node]["hash_value"], f"SHA-1 mismatch on {node}"
-    load_addr = struct.unpack(">I", images["kernel@1"]["load"])[0]
-    entry_addr = struct.unpack(">I", images["kernel@1"]["entry"])[0]
-    assert load_addr == 0x80208000 and entry_addr == 0x80208000, (
-        f"Wrong kernel load/entry: {load_addr:#x}/{entry_addr:#x}"
-    )
-    print(f"[PASS] FIT @ +0x100 ({fit_size:#x} B): fdt@1, kernel@1 (0x80208000), filesystem@1 SHA-1 OK")
-
-    # 3. U-Boot 0x800 tail-read margin
-    _, off_strings = struct.unpack(">II", fit_bytes[8:16])
-    pos_fs = fit_bytes.rfind(b"filesystem@1\x00", 0, off_strings)
-    tail_len = off_strings - pos_fs
-    assert tail_len <= 0x800, f"FIT tail after filesystem@1 ({tail_len} B) exceeds U-Boot 0x800 read"
-    print(f"[PASS] U-Boot tail-read margin after filesystem@1: {tail_len} B <= 2048 B")
-
-    # 4. Kernel LZMA decompression + critical R3/R5 symbols
-    kraw = lzma.decompress(images["kernel@1"]["data"])
-    assert b"mangled_rootblock=" in kraw, "CONFIG_MANGLE_BOOTARGS missing from kernel"
-    assert b"en7523_offload" in kraw, "R5 en7523_offload missing from kernel"
-    print(f"[PASS] Kernel LZMA decompress ({len(kraw)} B): mangled_rootblock= & en7523_offload OK")
-
-    # 5. Embedded DTB checks (optional if dtc is installed)
-    try:
-        with tempfile.NamedTemporaryFile(suffix=".dtb") as f:
-            f.write(images["fdt@1"]["data"])
-            f.flush()
-            dts = subprocess.check_output(
-                ["dtc", "-I", "dtb", "-O", "dts", f.name], stderr=subprocess.DEVNULL
-            ).decode()
-        assert "openwrt,fit-offset = <0x100>;" in dts
-        assert "0x6dc0000 0x200000" in dts
-        assert "0x6fc0000 0x40000" in dts
-        assert "0x140477 0x200" in dts
-        for part in (
-            "partition@0",
-            "partition@80000",
-            "partition@c0000",
-            "partition@3cc0000",
-            "partition@3dc0000",
-            "partition@47c0000",
-            "partition@6dc0000",
-        ):
-            m = re.search(rf"{part}\s*\{{[^}}]+\}}", dts)
-            assert m and "read-only;" in m.group(0), f"{part} is NOT read-only!"
-        print("[PASS] Embedded DTB: openwrt,fit-offset=0x100, BoB@140477, bootflag@6fc0000, 7 stock parts read-only")
-    except FileNotFoundError:
-        print("[SKIP] dtc not installed; skipped DTB decompile check")
-
-    # 6. SquashFS at exact 128 KiB eraseblock boundary
+    # 3. SquashFS at exact 128 KiB eraseblock boundary
     eb = 0x20000
     rootfs_off = ((0x100 + fit_size + eb - 1) // eb) * eb
     assert data[rootfs_off : rootfs_off + 4] == b"hsqs", (

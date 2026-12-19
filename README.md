@@ -4,12 +4,14 @@ Dự án xây dựng bản **OpenWrt (Linux 6.18.54)** hoàn chỉnh cho GPON ON
 
 - **Giữ nguyên 100% U-Boot gốc (`mtd0`), `romfile` (`mtd1`), toàn bộ dữ liệu hiệu chuẩn quang/Wi-Fi (`reservearea`) và Firmware gốc VNPT tại Slot A (`tclinux`) ở chế độ `read-only`**.
 - **Chỉ cài OpenWrt vào Slot B (`tclinux_slave`, 30 MiB)** với định dạng **`HDR2` + FIT chuẩn U-Boot gốc** (`fdt@1`, `kernel@1`, `filesystem@1`, `conf@1`) — không cần thay đổi bootloader.
-- Hỗ trợ chuyển qua lại giữa **OpenWrt ↔ Firmware gốc VNPT** bằng 1 lệnh (`/sbin/gw040ns-bootflag`) và **cứu hộ TFTP qua dây LAN không cần UART** tích hợp sẵn trong U-Boot gốc.
+- Hỗ trợ chuyển qua lại giữa **OpenWrt ↔ Firmware gốc VNPT** bằng 1 lệnh (`/sbin/gw040ns-bootflag`, chỉ thao tác trên **1 eraseblock 128 KiB cô lập `0x06fc0000`**).
+- Cung cấp riêng ảnh **RAM-boot an toàn (`initramfs-kernel.bin`)** dùng nén XZ (`< 21.97 MiB` sau giải nén, **không chồng lấn `loadaddr=0x81800000`**) và **khóa `read-only` 100% toàn bộ 9 phân vùng SPI-NAND**.
 
 > [!WARNING]
 > **Lưu ý quan trọng trước khi flash**:
-> - Toàn bộ ảnh thành phẩm đã vượt qua kiểm thử offline (giả lập parser `HDR2`/FIT của U-Boot gốc `G040E500000003`, `mtdsplit_fit`, `fwtool`, 138 module kernel không thiếu symbol, và chạy live trên QEMU ARMv7).
-> - Tuy nhiên, **khâu R4 (boot thực tế trên bo GW040-NS thật, đăng ký O1→O5 với OLT VNPT, Wi-Fi MT7916 trên bo thật)** cần được người dùng kiểm chứng cẩn thận. **Luôn sao lưu toàn bộ 12 phân vùng MTD (`mtd0..mtd11`) về máy tính trước khi thao tác**, đặc biệt là `mtd1` (`romfile`), `mtd4` (`tclinux`) và `mtd11` (`reservearea`).
+> - Toàn bộ ảnh thành phẩm đã vượt qua kiểm thử offline (`verify-hdr2-fit.py` kiểm tra `HDR2`, FIT, giới hạn RAM `< 0x81800000`, `mtdsplit_fit`, `fwtool`, 138 module kernel không thiếu symbol, và chạy live trên QEMU ARMv7).
+> - **Chưa có auto-rollback nếu Linux treo sau `bootm`**, và cơ chế TFTP 3 giây của U-Boot gốc có giới hạn race-condition (xem [docs/bootloader-and-recovery.md](docs/bootloader-and-recovery.md)). **Không khuyến nghị đổi `bootflag` trên modem Internet chính nếu chưa có UART 3.3V hoặc thiết bị dự phòng.**
+> - **Luôn sao lưu toàn bộ 12 phân vùng MTD (`mtd0..mtd11`)** về máy tính trước khi thao tác.
 > - Repository này **KHÔNG** chứa bất kỳ file dump flash, dữ liệu hiệu chuẩn (EEPROM/BoB), firmware độc quyền hay thông tin định danh cá nhân (SN/MAC/PPPoE) nào.
 
 ---
@@ -35,7 +37,7 @@ Dự án xây dựng bản **OpenWrt (Linux 6.18.54)** hoàn chỉnh cho GPON ON
 |---|---|---|
 | **R1 — Nền tảng phần cứng** | DTS chuẩn GW040-NS (`reservearea=0x06dc0000`, `bob@140477`, `mt7916@4c000`, đúng toàn bộ GPIO/LED/nút nhấn từ `7529_62led.conf`), DSA 4 cổng LAN | **Hoàn tất** |
 | **R2 — GPON/OMCI an toàn** | Patch `950-12` (**fail-closed O7 tuyệt đối** — khóa phát laser vô thời hạn nếu thiếu SN hoặc BoB calibration hợp lệ), `950-13` (tối ưu O3–O5, chống EN7571 latch-off, watchdog tự phục hồi 120s→960s, mã hóa OMCC), OMCI `0x007f` (đủ 7 model), `omci-agent` + `luci-app-omci` | **Hoàn tất (đã kiểm thử build & QEMU)** |
-| **R3 — Dual-Slot & Recovery không UART** | Đóng gói `HDR2` (CRC32 đảo bit) + FIT chuẩn U-Boot gốc (`fdt@1`, `kernel@1`, `filesystem@1`, `conf@1`), `openwrt,fit-offset=<0x100>`, `CONFIG_MANGLE_BOOTARGS=y`, tách phân vùng `bootflag` (`0x06fc0000`) + tool `/sbin/gw040ns-bootflag`, đã xác minh LAN TFTP recovery `192.168.1.1:69` trong `mtd0` | **Hoàn tất (đã xác minh trên `mtd0` thật)** |
+| **R3 — Dual-Slot & An toàn Boot** | Đóng gói `HDR2` + FIT chuẩn U-Boot gốc (`fdt@1`, `kernel@1`, `filesystem@1`, `conf@1`), `openwrt,fit-offset=<0x100>`, `CONFIG_MANGLE_BOOTARGS=y`, thu gọn `bootflag` còn **1 eraseblock 128 KiB (`0x06fc0000`)** + `/sbin/gw040ns-bootflag`, ảnh RAM-boot `initramfs` nén XZ `< 21.97 MiB` khóa 100% MTD `read-only` | **Hoàn tất (đã kiểm chứng trên `mtd0` & giới hạn RAM `0x81800000`)** |
 | **R4 — Kiểm thử quang thực tế** | Đo kiểm O1→O5, OMCI với OLT VNPT (ZTE/Huawei), VLAN/PPPoE và MT7916 trên bo thật | **Cần test trên máy thật** |
 | **R5 — Hiệu năng & Offload** | Patch `950-14`: QDMA RX ring 0 (`512→1024`), ring 4 (`16→128`), tham số `airoha_eth.en7523_offload` kiểm soát PPE hardware offload, đệm 20 byte ONU2-G Equipment ID, tích hợp `bridger` (BPF fast-path) | **Hoàn tất** |
 | **R6 — Userspace Full** | `wpad-openssl` (Multi-PSK / Dynamic VLAN), `prplmesh 6.2.0` (EasyMesh Controller/Agent), `usteer` + LuCI, `mwan3` + LuCI, `/sbin/gw040ns-wanport` (chuyển `lan1` thành WAN2), `luci-ssl`, `ethtool`, `tcpdump-mini`, `iperf3`, `i2c-tools` | **Hoàn tất (đã kiểm thử QEMU)** |

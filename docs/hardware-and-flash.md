@@ -14,11 +14,11 @@ Flash SPI-NAND 128 MiB (`erasesize = 0x20000` = 128 KiB, page 2048 B). Vùng 16 
 | `userdata` | `0x03dc0000` | 10 MiB (`0xa00000`) | `read-only` | Dữ liệu ứng dụng FW gốc |
 | `safedata` | `0x047c0000` | 10 MiB (`0xa00000`) | `read-only` | Vùng SafeGate FW gốc |
 | `reservearea` | `0x06dc0000` | 2.00 MiB (`0x200000`) | `read-only` | **Vùng hiệu chuẩn nhà máy (MT7916 EEPROM + EN7571 BoB + backup romfile)** |
-| `bootflag` | `0x06fc0000` | 256 KiB (`0x40000`) | **Read/Write** | 2 block cuối cô lập của `reservearea` gốc — chỉ chứa 1 byte `bootflag` (`'0'`/`'1'`) tại `+0x0` |
+| `bootflag` | `0x06fc0000` | **128 KiB (`0x20000`)** | **Read/Write** *(read-only ở ảnh RAM-boot)* | **Đúng 1 eraseblock cô lập** — chỉ chứa 1 byte `bootflag` (`'0'`/`'1'`) tại `+0x0`; 128 KiB kế tiếp (`0x06fe0000..0x07000000`) không map |
 | *(BMT Pool)* | `0x07000000` | 16 MiB (`0x1000000`) | *(Không map)* | Vùng quản lý bad block của SoC Airoha |
 
-> **Tại sao tách `bootflag` (`0x06fc0000`) ra khỏi `reservearea` (`0x06dc0000`)?**
-> Qua phân tích `mtd11.bin` thực tế, toàn bộ 256 KiB cuối (`0x200000..0x240000`) chỉ chứa duy nhất 1 byte `0x30`/`0x31` tại `+0x200000`, phần còn lại là `0xFF`, và 128 KiB ngay trước nó (`0x1e0000..0x200000`) cũng trống hoàn toàn (`0xFF`). Tách riêng theo đúng ranh giới eraseblock 128 KiB cho phép OpenWrt chuyển slot bằng `/sbin/gw040ns-bootflag` mà vẫn giữ **100% dữ liệu hiệu chuẩn Wi-Fi/quang ở trạng thái `read-only` tuyệt đối**.
+> **Tại sao tách `bootflag` (`0x06fc0000`, 128 KiB) ra khỏi `reservearea` (`0x06dc0000`)?**
+> Qua phân tích `mtd11.bin` thực tế, vùng `0x200000..0x240000` chỉ chứa duy nhất 1 byte `0x30`/`0x31` tại `+0x200000`, phần còn lại là `0xFF`, và 128 KiB ngay trước nó (`0x1e0000..0x200000`) cũng trống hoàn toàn (`0xFF`). Thu gọn đúng 1 eraseblock 128 KiB (`0x06fc0000..0x06fe0000`) cho phép OpenWrt chuyển slot bằng `/sbin/gw040ns-bootflag` trong phạm vi nhỏ nhất có thể, đồng thời khóa **100% dữ liệu hiệu chuẩn Wi-Fi/quang ở trạng thái `read-only` tuyệt đối**. Trong ảnh thử nghiệm RAM (`initramfs-kernel.bin`), **cả `tclinux_slave` lẫn `bootflag` đều bị khóa `read-only`**.
 
 ---
 
