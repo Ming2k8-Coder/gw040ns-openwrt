@@ -1,0 +1,95 @@
+From: OpenWrt EN7523 PON R13 <openwrt-devel@lists.openwrt.org>
+Subject: [PATCH] phy/net: airoha: runtime-gate EN7523 GPON ext-preamble (0x0408) default-off
+
+Independent binary audit of stock GW040-NS mtd2.bin (get_pon_phy_data at
+0xc00a81f4, set_pon_phy_data at 0xc00a833c), phy.ko (phy_gpon_extend_preamble
+at 0x1f698), and xpon.ko (ploam_recv_extended_burst_length, gpon_act_change_
+gpon_state) confirms stock EN7523 unconditionally reads/writes physical
+0x1faf0408 during normal GPON O2/O3/O5 activation.
+
+To eliminate any boot-time bus-stall risk on dual-slot boards without UART
+recovery (preserving 950-02's default-safe boot behaviour), gate EN7523
+0x1faf0408 access behind a runtime module parameter:
+  /sys/module/phy_airoha_xpon/parameters/en7523_allow_ext_preamble (default 0)
+
+- Boot stays 100% identical to v1.0.11 (no 0x0408 access during boot).
+- Flipping the parameter to 1 over SSH enables 0x0408 on the next O2->O3
+  Extended_Burst_Length cycle without rebooting; power-cycling always
+  resets the parameter back to 0.
+- Also match stock GW040-NS GPON_PLOu_PRMBL_TYPE1_2 bit layout ([7:0]=t1,
+  [15:8]=t2) and promote the extended-preamble programming log to dev_info.
+
+---
+--- a/drivers/phy/airoha/phy-airoha-xpon.c
++++ b/drivers/phy/airoha/phy-airoha-xpon.c
+@@ -235,12 +235,26 @@
+  * GPON register group; its PON is driven through the PMA/PCS block instead. Keep
+  * the shared PHY driver usable on EN7523 by never touching that address.
+  */
++/*
++ * Safe runtime opt-in for EN7523 XPON_GPON_EXT_PREAMBLE (0x1faf0408).
++ * Default 0 keeps boot behaviour 100% identical to v1.0.11 (0x0408 never
++ * touched at boot), preventing any risk of losing SSH on dual-slot boards
++ * without UART if 0x0408 were ever to stall. Flip to 1 from SSH after boot:
++ *   echo 1 > /sys/module/phy_airoha_xpon/parameters/en7523_allow_ext_preamble
++ * A power cycle always resets this parameter back to 0.
++ */
++static bool en7523_allow_ext_preamble;
++module_param(en7523_allow_ext_preamble, bool, 0644);
++MODULE_PARM_DESC(en7523_allow_ext_preamble,
++		 "Allow EN7523 XPON_GPON_EXT_PREAMBLE (0x0408) MMIO access (default 0: safe boot)");
++
+ static void airoha_xpon_phy_write_ext_preamble(struct airoha_xpon_phy *priv,
+ 					       u32 mask, u32 val)
+ {
+-	if (priv->soc->no_ext_preamble_reg) {
++	if (priv->soc->no_ext_preamble_reg &&
++	    !READ_ONCE(en7523_allow_ext_preamble)) {
+ 		dev_info_once(priv->dev,
+-			      "EN7523: skip GPON 0x0408 write (register not decoded)\n");
++			      "EN7523: skip GPON 0x0408 write (en7523_allow_ext_preamble=0)\n");
+ 		return;
+ 	}
+ 
+@@ -249,7 +263,8 @@
+ 
+ static u32 airoha_xpon_phy_read_ext_preamble(struct airoha_xpon_phy *priv)
+ {
+-	if (priv->soc->no_ext_preamble_reg)
++	if (priv->soc->no_ext_preamble_reg &&
++	    !READ_ONCE(en7523_allow_ext_preamble))
+ 		return 0;
+ 
+ 	return airoha_xpon_phy_read(priv, XPON_GPON_EXT_PREAMBLE);
+@@ -548,10 +563,11 @@
+ 			 AIROHA_XPON_PHY_GPON_OPER_RANGING);
+ 
+ 	airoha_xpon_phy_write_ext_preamble(priv, mask, val);
+-	dev_dbg(priv->dev,
+-		"GPON PHY extended preamble programmed: O3/O4=%u O5=%u reg=%#010x\n",
++	dev_info(priv->dev,
++		 "GPON PHY extended preamble programmed: O3/O4=%u O5=%u reg=%#010x (en7523_allow=%u)\n",
+ 		 o3_o4_preamble, o5_preamble,
+-		 airoha_xpon_phy_read_ext_preamble(priv));
++		 airoha_xpon_phy_read_ext_preamble(priv),
++		 READ_ONCE(en7523_allow_ext_preamble));
+ 	return 0;
+ }
+ EXPORT_SYMBOL_GPL(airoha_xpon_phy_set_gpon_extended_preamble);
+--- a/drivers/net/ethernet/airoha/airoha_xpon.c
++++ b/drivers/net/ethernet/airoha/airoha_xpon.c
+@@ -1596,8 +1596,12 @@
+ 
+ 	gpon_write(priv, GPON_PLOu_GUARD_BIT, effective_guard_bits);
+ 
+-	/* G_PLOu_PRMBL_TYPE1_2: t1 in upper 16 bits, t2 in lower 16 bits */
+-	prmbl = ((u32)t1_pbits << 16) | t2_pbits;
++	/*
++	 * Match stock GW040-NS xpon.ko :: ploam_recv_upstream_overhead():
++	 * G_PLOu_PRMBL_TYPE1_2 (0x4098) puts type-1 length in bits [7:0]
++	 * and type-2 length in bits [15:8].
++	 */
++	prmbl = ((u32)t2_pbits << 8) | t1_pbits;
+ 	gpon_write(priv, GPON_PLOu_PRMBL_TYPE1_2, prmbl);
+ 
+ 	/* G_PRE_ASSIGNED_DLY */
