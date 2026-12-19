@@ -1,0 +1,113 @@
+From: econet-42x6 port <local>
+Subject: [PATCH] net: airoha: en7523: release GPON MAC reset in GPON mode (not SGMII)
+
+On EN7523, the GPON MAC block (0x1fb60000 + GPON_REG_OFFSET 0x4000) reads back
+0xdeadbeef while EN7523_XPON_MAC_RST (SCU RST_CTRL1 0x834 bit 31) is asserted.
+
+The previous revision of this patch copied the Active Ethernet PON PCS sequence
+(RST_CTRL2 = 0x1 -> 0x0 and SSR3[14:13] = 0x2 PON_SGMII), which had two fatal
+side effects in GPON mode:
+  1. Pulsing RST_CTRL2 bit 0 (XPON_PHY_RST) inside gpon_prepare_hardware()
+     runs AFTER airoha_xpon_phy_start(), wiping the PON PHY/PMA programming.
+  2. Setting SSR3[14:13] = 0x2 switches the PON SerDes MUX away from the GPON
+     MAC to the Active Ethernet SGMII/HSGMII PCS, starving the GPON MAC of
+     downstream GTC frames and leaving MAC IRQs completely silent.
+
+Fix both: select SSR3[14:13] = 0x0 (GPON/xPON mode), release XSI bits (7..8)
+and XPON_MAC_RST (RST_CTRL1 bit 31) via RMW without touching XPON_PHY_RST, and
+log BEFORE/AFTER SCU state plus GPON_DBG_RX_GTC_CNT (0x308).
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_xpon.h
++++ b/drivers/net/ethernet/airoha/airoha_xpon.h
+@@ -24,6 +24,27 @@
+ #define EPON_REG_OFFSET			0x00006000
+ 
+ #define XPON_SCU_WAN_CONF		0x070
++
++/*
++ * EN7523 SCU register layout (0x1fb00000, verified against stock vGP-42X6V1
++ * kernel 4.4.115 GET_SCU_RST_RG / GET_SCU_RSTCTRL1 / GET_SSR3):
++ *   0x830 (RST_CTRL2): bit 0 = XPON_PHY_RST, bit 7 = XSI_MAC_RST, bit 8 = XSI_PHY_RST
++ *   0x834 (RST_CTRL1): bit 31 = XPON_MAC_RST
++ *   0x094 (SSR3):      bits [14:13] = PON_MODE (0x0 = GPON/xPON, 0x2 = SGMII Active Eth)
++ *
++ * IMPORTANT: Do NOT set SSR3[14:13] = 0x2 (PON_SGMII) in GPON mode -- that
++ * switches the PON SerDes MUX away from the GPON MAC (0x1fb64000) to the
++ * Active Ethernet SGMII/HSGMII PCS. And do NOT pulse RST_CTRL2 bit 0
++ * (XPON_PHY_RST) here because gpon_prepare_hardware() runs AFTER
++ * airoha_xpon_phy_start(), so asserting bit 0 wipes the PON PHY/PMA init.
++ */
++#define EN7523_SCU_RST_CFG		0x830
++#define EN7523_SCU_RST_CFG_XSI_MASK	(BIT(7) | BIT(8))
++#define EN7523_SCU_RST_CFG1		0x834
++#define EN7523_SCU_RST_CFG1_XPON_MAC	BIT(31)
++#define EN7523_SCU_SSR3			0x094
++#define EN7523_SCU_SSR3_PON_MODE	GENMASK(14, 13)
++#define EN7523_SCU_SSR3_PON_GPON	(0x0 << 13)
+ #define EN7523_SCU_WAN_MODE_MASK	GENMASK(7, 0)
+ #define EN7528_SCU_WAN_MODE_MASK	GENMASK(2, 0)
+ #define EN751221_SCU_WAN_MODE_MASK	GENMASK(2, 0)
+--- a/drivers/net/ethernet/airoha/airoha_xpon.c
++++ b/drivers/net/ethernet/airoha/airoha_xpon.c
+@@ -540,6 +540,50 @@
+ 					 1, 200);
+ }
+ 
++/*
++ * EN7523: bring the GPON MAC block (0x1fb64000) out of reset without clobbering
++ * the already-initialised PON PHY (0x1faf0000) or switching SSR3 to SGMII.
++ *
++ * 1) Ensure SCU SSR3[14:13] = 0x0 (GPON/xPON mode, NOT 0x2 SGMII).
++ * 2) Deassert XSI_MAC_RST/XSI_PHY_RST (RST_CTRL2 bits 7..8) via RMW without
++ *    touching RST_CTRL2 bit 0 (XPON_PHY_RST), which phy-airoha-xpon owns.
++ * 3) Deassert XPON_MAC_RST (RST_CTRL1 bit 31) so the GPON MAC register window
++ *    decodes cleanly instead of returning 0xdeadbeef.
++ */
++static void airoha_xpon_en7523_scu_clock_reset(struct xpon_priv *priv)
++{
++	u32 rst1_pre, rst2_pre, ssr3_pre, wan_pre, rst1, rst2, ssr3;
++
++	if (priv->match_data->version != airoha_en7523 || !priv->scu)
++		return;
++
++	regmap_read(priv->scu, EN7523_SCU_RST_CFG1, &rst1_pre);
++	regmap_read(priv->scu, EN7523_SCU_RST_CFG, &rst2_pre);
++	regmap_read(priv->scu, EN7523_SCU_SSR3, &ssr3_pre);
++	regmap_read(priv->scu, XPON_SCU_WAN_CONF, &wan_pre);
++	dev_info(priv->dev,
++		 "EN7523 SCU before: RST_CTRL1=%#010x RST_CTRL2=%#010x SSR3=%#010x WAN_CONF=%#010x GPON_MBI=%#010x\n",
++		 rst1_pre, rst2_pre, ssr3_pre, wan_pre,
++		 gpon_read(priv, GPON_MBI_MPI_STOP));
++
++	regmap_update_bits(priv->scu, EN7523_SCU_SSR3,
++			   EN7523_SCU_SSR3_PON_MODE, EN7523_SCU_SSR3_PON_GPON);
++	regmap_clear_bits(priv->scu, EN7523_SCU_RST_CFG,
++			  EN7523_SCU_RST_CFG_XSI_MASK);
++	regmap_clear_bits(priv->scu, EN7523_SCU_RST_CFG1,
++			  EN7523_SCU_RST_CFG1_XPON_MAC);
++	usleep_range(1000, 1100);
++
++	regmap_read(priv->scu, EN7523_SCU_RST_CFG1, &rst1);
++	regmap_read(priv->scu, EN7523_SCU_RST_CFG, &rst2);
++	regmap_read(priv->scu, EN7523_SCU_SSR3, &ssr3);
++	dev_info(priv->dev,
++		 "EN7523 SCU after: RST_CTRL1=%#010x RST_CTRL2=%#010x SSR3=%#010x GPON[0x0]=%#010x GPON[0x160]=%#010x GTC_CNT=%#010x\n",
++		 rst1, rst2, ssr3, gpon_read(priv, 0x0),
++		 gpon_read(priv, GPON_MBI_MPI_STOP),
++		 gpon_read(priv, GPON_DBG_RX_GTC_CNT));
++}
++
+ static int gpon_set_fe_mode(struct xpon_priv *priv)
+ {
+ 	return airoha_xpon_set_fe_mode(priv->dev, priv->gdm_dev,
+@@ -557,6 +601,9 @@
+ 	u32 mbi, stop_mask = MBI_RX_STOP | MBI_TX_STOP;
+ 	int ret;
+ 
++	/* Must run BEFORE the first GPON register read in this function. */
++	airoha_xpon_en7523_scu_clock_reset(priv);
++
+ 	dev_dbg(priv->dev,
+ 		"GPON prepare: mbi=%#08x activation=%#08x int_status=%#08x int_enable=%#08x\n",
+ 		gpon_read(priv, GPON_MBI_MPI_STOP),
