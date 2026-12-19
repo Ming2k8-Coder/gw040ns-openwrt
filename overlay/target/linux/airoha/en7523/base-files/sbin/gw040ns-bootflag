@@ -21,6 +21,7 @@ RAMBOOT_MARKER="${GW040NS_RAMBOOT_MARKER:-/etc/gw040ns-ramboot}"
 MTD_BIN="${GW040NS_MTD_BIN:-mtd}"
 
 BLK_SIZE=131072
+BOOTFLAG_OFFSET=$((0x06fc0000)) # expected absolute flash offset of the 'bootflag' eraseblock
 MTD_WRITEABLE_FLAG=1024 # 0x400 from <mtd/mtd-abi.h>
 
 if [ ! -r "$PROC_MTD" ]; then
@@ -126,6 +127,29 @@ write_flag() {
 	if [ "$erase_bytes" -ne "$BLK_SIZE" ]; then
 		echo "ERROR: bootflag eraseblock size $erase_bytes B != 128 KiB ($BLK_SIZE B)" >&2
 		exit 1
+	fi
+
+	# Verify the ABSOLUTE partition offset == 0x06fc0000 (partition identity).
+	# /proc/mtd carries no offsets, so confirm it via sysfs. This catches a
+	# mis-mapped DTS directly -- by name + offset + size + erasesize together --
+	# rather than relying only on the byte-0 heuristic below. If sysfs does not
+	# expose the offset, fall back to the size/erasesize + byte-0 guards.
+	local off_raw off_val
+	if [ -r "$SYS_MTD_DIR/$PART/offset" ]; then
+		off_raw=$(cat "$SYS_MTD_DIR/$PART/offset" 2>/dev/null || true)
+		off_val=$((${off_raw:-0}))
+		if [ "$off_val" -ne "$BOOTFLAG_OFFSET" ]; then
+			if [ "${GW040NS_FORCE:-0}" = "1" ]; then
+				echo "WARNING: bootflag offset $off_raw != 0x06fc0000; writing anyway (GW040NS_FORCE=1)." >&2
+			else
+				echo "ERROR: refusing write -- 'bootflag' offset=${off_raw:-?} ($off_val), expected 0x06fc0000 ($BOOTFLAG_OFFSET)." >&2
+				echo "       The 'bootflag' partition is mapped to the wrong flash offset; aborting" >&2
+				echo "       to avoid corrupting the wrong eraseblock. Verify the DTS/mtd layout." >&2
+				exit 1
+			fi
+		fi
+	else
+		echo "NOTICE: $SYS_MTD_DIR/$PART/offset unreadable; relying on name + size + erasesize + byte-0 identity guards." >&2
 	fi
 
 	# 1. Read the ENTIRE 128 KiB eraseblock

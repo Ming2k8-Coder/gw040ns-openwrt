@@ -1,0 +1,115 @@
+# GW040-NS R10 — response to the post-build independent safety audit
+
+Date: 2026-12-19. Device NOT flashed. All results below are static analysis,
+the project's own offline verifier, and offline logic simulation — clearly
+distinguished from physical-hardware validation (which was NOT performed).
+
+---
+
+## P0 — INITRAMFS RAM OVERLAP  →  CONFIRMED REGRESSION, FIXED
+
+The audit was correct. The 14,960,171-byte R10 initramfs was built by flipping
+`CONFIG_TARGET_ROOTFS_INITRAMFS=y` on the **full** image profile, so it embedded
+the full package rootfs instead of the R7/R8 diagnostic profile.
+
+Project verifier (`scripts/verify-hdr2-fit.py`) results:
+
+| image | result |
+|-------|--------|
+| full-rootfs initramfs (DISCARDED) | **RAM OVERLAP** — decompressed 57,198,816 B, ends 0x838948e0, exceeds 0x81800000 by 34,162,912 B |
+| sysupgrade | PASS — decompressed 12.55 MiB, ends 0x80e948e0, margin +9.42 MiB |
+
+The diagnostic profile was effectively lost, so it was rebuilt **separately**
+from `configs/gw040ns-ramboot.config`. New diagnostic initramfs:
+
+- size 9,755,963 B
+- `[PASS] RAM bounds: 0x80208000..0x813948e0 (17.55 MiB) < 0x81800000, margin +4.42 MiB`
+- `[PASS] ALL 10 SPI-NAND partitions read-only + GPON/BoB/PCIe disabled` (embedded DTB)
+- rootfs: **no** GPON/Wi-Fi/optical modules present at all (lib/modules), none
+  auto-loaded (only i2c-mt7621 in modules.d); no optical TX init possible
+- no init script writes bootflag at boot; MTD is read-only regardless
+- BMT inspection tool present: `/sbin/gw040ns-bmt-inspect`
+
+Required inequality `0x80208000 + decompressed_size < 0x81800000`:
+- sysupgrade: 0x80208000 + 0x6c48e0 = 0x80e948e0  < 0x81800000  ✅ (+9.42 MiB)
+- diagnostic initramfs: 0x80208000 + 0x118c8e0 = 0x813948e0 < 0x81800000 ✅ (+4.42 MiB)
+
+The broken image was archived as `BROKEN-full-rootfs-initramfs-DO-NOT-USE.bin.discarded`.
+
+## P0 — BOOTFLAG GUARD  →  STRENGTHENED
+
+The script already verified: partition **name** ("bootflag"), **size** = 128 KiB,
+**erasesize** = 128 KiB, full 128 KiB read-modify-write (bytes 1..131071
+preserved), post-write **readback + byte-for-byte cmp**, read-only/RAM-boot
+refusal, and the R10 byte-0 identity guard (0x30/0x31/0xff only).
+
+Added (this audit): verification of the **absolute offset = 0x06FC0000**
+(117,178,368) read from `/sys/class/mtd/<part>/offset`, refusing the write on a
+mismatch (GW040NS_FORCE=1 overrides; sysfs-absent falls back to the other
+guards). So identity is now checked by name + offset + size + erasesize, not
+byte 0 alone. Full eraseblock preservation + readback were already enforced and
+are unchanged.
+
+## P1 — GPON R10 audit  →  PASS
+
+ROGUE_ONU_STATUS semantics (regs.h + en7571_txrx.c):
+- register 0x0168 bit 0x400; **not read-to-clear** — clearing is an explicit
+  write-1 to byte 0x0169 (`en7571_rogue_clear` via lddla_update8). GPON-02's
+  status read is therefore non-destructive; it does not consume the event.
+- **I2C read failure**: `lddla_rd32` != 0 ⇒ the `&&` short-circuits ⇒ no count.
+  No software false-lockout; the hardware "Tx SD" rogue latch is independent and
+  preserved.
+- **duplicate counting**: one rogue ⇒ one count after `rogue_clear`; if the clear
+  itself fails over I2C the status stays set and later rearms over-count — which
+  only latches TX off *sooner* (fail-safe).
+- **persistence across watchdog restart**: `tx_fault_latched` is cleared ONLY by
+  the explicit debugfs rearm (`airoha_lddla_core.c:944`); no probe/restart path
+  clears it. GPON-03 additionally makes the registration watchdog skip the PON
+  restart while a latch is present.
+- **hardware protection preserved**: rogue detection / Tx-SD in hardware is
+  untouched; R10 changed only the software auto-rearm lockout accounting.
+
+TX_DISABLE release-path audit (phy-airoha-xpon.c + airoha_xpon.c):
+- The ONLY call releasing TX (`airoha_xpon_phy_set_tx_enable(phy, true)`) is at
+  airoha_xpon.c:201, inside the centralized gate `airoha_xpon_tx_enable(,true)`,
+  which first requires `optical_frontend_get_state` to report
+  `ready && !tx_fault && calibrated` (else asserts TX_DISABLE and returns -EACCES).
+- Every other set_tx_gpio/set_tx_enable call asserts *disable* (false). GPON-01
+  removed the only premature open in phy_power_on(). No alternative PHY path
+  releases TX_DISABLE before the gate.
+
+Offline fault-injection logic simulation (`sim_r10.c`, cc -std=c11): **20/20 PASS**
+(20 benign rearms never latch; real rogue locks at 3; alarm streak independent of
+tx_enabled; I2C read failure no false-count; stuck-rogue fail-safe; GPON-04/06
+latch/flag on DCL failure; latch persists across restart; GPON-03 skips restart).
+This is LOGIC simulation of the modified branches, NOT a running kernel or hardware.
+
+## P1 — FIRST BOOT (full/sysupgrade kernel config)
+
+- `CONFIG_CMDLINE_EXTEND=y`
+- `CONFIG_MTD_SPLIT_FIT_FW=y` (FIT splitter; DTS `openwrt,fit-offset=<0x100>` = HDR2 256 B)
+- `CONFIG_SQUASHFS=y` (built-in)
+- `CONFIG_MTD_SPI_NAND=y`, `CONFIG_SPI_AIROHA_SNFI=y` (NAND controller built-in)
+- `CONFIG_MTD_NAND_ECC=y`, `CONFIG_MTD_NAND_ECC_SW_HAMMING=y`
+- `CONFIG_NET_DSA_MT7530_MMIO=y` (LAN switch built-in)
+- `CONFIG_TARGET_ROOTFS_SQUASHFS=y` + `CONFIG_PACKAGE_fstools=y` (rootfs_data/overlay)
+- `CONFIG_MTD_ROOTFS_ROOT_DEV=y` (confirmed in final full build)
+
+(Exact values re-confirmed against the final full/sysupgrade build; see below.)
+
+Known, still-open first-boot risks (recoverable, deferred — unchanged from R9):
+- /proc/cmdline has no `ethaddr=` ⇒ random LAN MAC each boot
+- no default WAN/GPON uplink configured in board.d
+- U-Boot A/B fallback after a panicking kernel is not empirically confirmed
+
+## SHA256 (R10 final)
+
+```
+62450a607dafb9253a2174e29d49bb62c6e16bd5a5b6192f71ebf6ea4ad5d7b5  openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin   (rebuilt with offset guard)
+c4b2fa2f2fdea95ca05e586db47f58ea1edaed8baa80e92728a4da03ac9da724  openwrt-airoha-en7523-vnpt_gw040-ns-initramfs-kernel.bin   (diagnostic, 9,755,963 B)
+```
+Discarded: 9157c00bf90c057b880f355f66483d4f5f5cb6144261907b60e82ad5645e94d5 (broken full-rootfs initramfs, 14,960,171 B)
+
+## NOT done (by instruction)
+Physical modem NOT flashed; no device I/O. Hardware validation of all GPON paths
+and A/B fallback remains outstanding and can only be done on the device with UART.
