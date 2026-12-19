@@ -22,6 +22,7 @@ xpon_allow_uncalibrated defaults to false and en7571_op_tx_enable() refuses
 TX unconditionally when !bob_valid; no code change needed.
 
 Signed-off-by: OpenWrt EN7523 PON R10 <openwrt-devel@lists.openwrt.org>
+
 --- a/drivers/phy/airoha/phy-airoha-xpon.c
 +++ b/drivers/phy/airoha/phy-airoha-xpon.c
 @@ -1351,7 +1351,13 @@
@@ -66,24 +67,48 @@ Signed-off-by: OpenWrt EN7523 PON R10 <openwrt-devel@lists.openwrt.org>
  	en7571_link_reg(priv, false);
  	return ret;
  }
-@@ -436,7 +451,20 @@
+@@ -436,7 +451,44 @@
  		return ret;
  	}
  
 -	lddla->rogue_clear_count++;
 +	/*
 +	 * GPON-02 (R10): only a rearm that follows an ACTUAL hardware
-+	 * rogue-ONU latch counts toward the auto-rearm lockout. Normal
-+	 * bring-up / LOS-recovery / watchdog rearms must not accumulate, or
-+	 * the modem would latch TX off after a few benign restarts. The
-+	 * hardware rogue latch and the >=3 lockout above are preserved.
++	 * rogue-ONU latch counts toward the auto-rearm lockout, so benign
++	 * bring-up / LOS-recovery / watchdog rearms never accumulate.
 +	 */
 +	{
 +		u32 rogue_sts = 0;
 +
-+		if (!lddla_rd32(lddla, EN7571_ROGUE_ONU_DET_CTRL, &rogue_sts) &&
-+		    (rogue_sts & EN7571_ROGUE_ONU_STATUS_MASK))
-+			lddla->rogue_clear_count++;
++		ret = lddla_rd32(lddla, EN7571_ROGUE_ONU_DET_CTRL, &rogue_sts);
++		if (ret) {
++			/*
++			 * R10-01: the rogue-ONU latch state is UNKNOWN (I2C read
++			 * failed). Fail closed -- latch TX off and return rather
++			 * than clearing and re-arming into an unverified state.
++			 */
++			lddla->i2c_failed = true;
++			lddla->tx_fault_latched = true;
++			dev_crit(lddla->dev,
++				 "EN7571 rogue-status read failed (%d); latching TX off\n",
++				 ret);
++			en7571_quiesce(priv);
++			return ret;
++		}
++		if (rogue_sts & EN7571_ROGUE_ONU_STATUS_MASK) {
++			/*
++			 * R10-04: a genuine rogue-ONU latch. Lock out on the 3rd
++			 * strike -- before a 3rd re-arm into the rogue condition.
++			 */
++			if (++lddla->rogue_clear_count >= 3) {
++				dev_crit(lddla->dev,
++					 "EN7571 rogue-ONU latched %u times; locking TX off\n",
++					 lddla->rogue_clear_count);
++				lddla->tx_fault_latched = true;
++				en7571_quiesce(priv);
++				return -EPERM;
++			}
++		}
 +	}
  	ret = en7571_rogue_clear(priv);
  	if (ret) {
@@ -147,7 +172,7 @@ Signed-off-by: OpenWrt EN7523 PON R10 <openwrt-devel@lists.openwrt.org>
  /* Force both phases open-loop (or release them) via P0/P1_PWR_CTRL_CS3. */
 --- a/drivers/net/ethernet/airoha/airoha_xpon.c
 +++ b/drivers/net/ethernet/airoha/airoha_xpon.c
-@@ -3028,10 +3028,27 @@
+@@ -3028,10 +3028,38 @@
  				priv->regwd_limit_ms = min(priv->regwd_limit_ms * 2,
  							   (unsigned int)GPON_REGWD_MAX_MS);
  				priv->regwd_restarts++;
@@ -164,15 +189,26 @@ Signed-off-by: OpenWrt EN7523 PON R10 <openwrt-devel@lists.openwrt.org>
 +				 */
 +				{
 +					struct optical_frontend_state fe = {};
-+					bool tx_faulted = priv->frontend &&
-+						!optical_frontend_get_state(priv->frontend, &fe) &&
-+						fe.tx_fault;
++					bool skip_restart = false;
 +
-+					if (tx_faulted)
-+						dev_crit(priv->dev,
-+							 "GPON watchdog: optical TX fault latched; not restarting until rearm\n");
-+					else if (READ_ONCE(priv->started) &&
-+						 READ_ONCE(priv->optical_active))
++					if (priv->frontend) {
++						int gret = optical_frontend_get_state(priv->frontend, &fe);
++
++						/*
++						 * R10-02: fail closed. A latched tx_fault OR an
++						 * unreadable frontend state means a PON restart
++						 * would churn against an unresolved optical fault.
++						 */
++						skip_restart = gret || fe.tx_fault;
++						if (skip_restart)
++							dev_crit(priv->dev,
++								 "GPON watchdog: optical TX fault latched or unreadable (ret=%d fault=%u); not restarting until rearm\n",
++								 gret, fe.tx_fault);
++					}
++
++					if (!skip_restart &&
++					    READ_ONCE(priv->started) &&
++					    READ_ONCE(priv->optical_active))
 +						mod_delayed_work(priv->fsm_wq,
 +								 &priv->restart_work, 0);
 +				}

@@ -113,3 +113,30 @@ Discarded: 9157c00bf90c057b880f355f66483d4f5f5cb6144261907b60e82ad5645e94d5 (bro
 ## NOT done (by instruction)
 Physical modem NOT flashed; no device I/O. Hardware validation of all GPON paths
 and A/B fallback remains outstanding and can only be done on the device with UART.
+
+---
+
+## ADDENDUM — response to the 2nd independent review (R10-01..04) → v1.0.8
+
+| ID | verdict | action |
+|----|---------|--------|
+| R10-01 rogue-status read failure not fail-closed | valid | FIXED: on `lddla_rd32` failure, set i2c_failed + tx_fault_latched, quiesce, return error (no clear/rearm into unknown state) |
+| R10-02 watchdog restarts on unreadable frontend | valid | FIXED: `skip_restart = get_state_ret \|\| fe.tx_fault` — unreadable OR faulted both skip the restart |
+| R10-03 offset guard not absolute | partial | TIGHTENED: unreadable sysfs offset now REFUSES the write (GW040NS_FORCE=1 override kept). First-install `mtd writeflash` from VNPT stock firmware runs OUTSIDE OpenWrt and cannot be guarded by this script — documented in the script header; first-install integrity relies on platform.sh HDR2+FIT checks + correct DTS offsets |
+| R10-04 latches on 4th rearm, not 3rd | clarified | TIGHTENED: a genuine rogue now latches on the 3rd strike (`if (++rogue_clear_count >= 3) latch`), so TX is not re-armed a 3rd time into the rogue condition. Not safety-critical (hardware Tx-SD catches each rogue) but stricter |
+
+Offline logic sim updated: 20/20 PASS (now includes R10-01 fail-closed, R10-04
+lock-at-3rd, R10-02 watchdog fail-closed, R10-03 offset-unreadable refuse).
+
+Diagnostic initramfs (c4b2fa2f…) is UNCHANGED by R10-01..04: the GPON modules
+are not present in that image and the bootflag guard is inactive in RAM-boot
+read-only mode, so it stays functionally identical for recovery.
+
+### SHA256 (v1.0.8 final)
+```
+7bae2c8704a00ec6cc82c820da0015aea32a0775a8f07e6ca170d6ad3e7d0481  sysupgrade.bin  (v1.0.8, R10-01..04)
+c4b2fa2f2fdea95ca05e586db47f58ea1edaed8baa80e92728a4da03ac9da724  initramfs-kernel.bin  (diagnostic, unchanged)
+```
+Superseded sysupgrade: 62450a60… (v1.0.7, offset guard only), 5a2a67fc… (v1.0.6).
+Still outstanding: physical-hardware validation of all GPON paths, A/B fallback,
+and UART-less recovery. Device NOT flashed.

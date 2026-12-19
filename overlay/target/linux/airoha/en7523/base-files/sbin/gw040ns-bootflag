@@ -10,6 +10,12 @@
 #   Whenever running on R7/R8 RAM-boot (initramfs) or when the 'bootflag' MTD
 #   partition is marked read-only by the kernel/DTB, enforces strict status-only
 #   mode and hard-refuses any set/toggle/write operation before touching flash.
+#
+# SCOPE (R10-03): this tool guards A/B slot switching performed *under OpenWrt*.
+# It CANNOT guard the first-install flash done from VNPT stock firmware / U-Boot
+# (e.g. a raw 'mtd writeflash'), which runs outside OpenWrt entirely. First
+# install integrity relies on the HDR2+FIT verification in platform.sh and on
+# correct DTS partition offsets, not on this script.
 
 set -eu
 
@@ -148,8 +154,15 @@ write_flag() {
 				exit 1
 			fi
 		fi
+	elif [ "${GW040NS_FORCE:-0}" = "1" ]; then
+		echo "WARNING: $SYS_MTD_DIR/$PART/offset unreadable; writing anyway (GW040NS_FORCE=1)." >&2
 	else
-		echo "NOTICE: $SYS_MTD_DIR/$PART/offset unreadable; relying on name + size + erasesize + byte-0 identity guards." >&2
+		# R10-03: this device exposes mtd offsets, so an absent offset is
+		# unexpected -- refuse rather than fall back to the weaker byte-0
+		# heuristic. Set GW040NS_FORCE=1 to override after manual verification.
+		echo "ERROR: refusing write -- cannot verify 'bootflag' offset ($SYS_MTD_DIR/$PART/offset unreadable)." >&2
+		echo "       Confirm the partition maps to 0x06fc0000, or set GW040NS_FORCE=1 to override." >&2
+		exit 1
 	fi
 
 	# 1. Read the ENTIRE 128 KiB eraseblock
