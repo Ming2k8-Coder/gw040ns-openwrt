@@ -361,7 +361,8 @@
 	/* EN7523 xPON MAC (GPON/EPON + kernel OMCI) */
 	xpon: xmac@1fb60000 {
 		compatible = "airoha,en7523-xpon";
-		reg = <0x1fb60000 0x8000>;
+		reg = <0x1fb60000 0x10000>;	/* V1_XPON_REGION_SIZE; GPON@+0x4000 EPON@+0x6000 */
+		reg-names = "mac";
 		interrupts = <GIC_SPI 42 IRQ_TYPE_LEVEL_HIGH>,
 			     <GIC_SPI 34 IRQ_TYPE_LEVEL_HIGH>;
 		interrupt-names = "mac", "dying-gasp";

@@ -140,3 +140,55 @@ c4b2fa2f2fdea95ca05e586db47f58ea1edaed8baa80e92728a4da03ac9da724  initramfs-kern
 Superseded sysupgrade: 62450a60… (v1.0.7, offset guard only), 5a2a67fc… (v1.0.6).
 Still outstanding: physical-hardware validation of all GPON paths, A/B fallback,
 and UART-less recovery. Device NOT flashed.
+
+---
+
+## v1.0.9 — first real-hardware boot + xPON MAC reg-size fix
+
+v1.0.8 BOOTED on physical hardware from NAND Slot B without UART (Linux 6.18.54,
+SquashFS on mtd5, JFFS2 overlay mtd6, bootflag=1, MT7530 LAN up, factory LAN MAC
+restored, MT7916 both PHYs, EN7571 + 512B BoB magic 0x07050701 calibrated=1
+ready=1 tx_enabled=0). Confirmed on-hardware bug:
+
+  airoha-xpon 1fb60000.xmac: unsupported xPON MAC resource size 0x8000 -> -EINVAL
+
+Root cause: DTS declared `reg = <0x1fb60000 0x8000>` (32 KiB) but the driver
+requires `V1_XPON_REGION_SIZE = 0x10000` (airoha_xpon.c:4704).
+
+Fix (verified against the hardware-validated reference en7523-vgp42x6v1-pon.dtsi):
+- `reg = <0x1fb60000 0x10000>; reg-names = "mac";` — no MMIO overlap (next node
+  is 0x1fbf_xxxx; GPON@+0x4000 / EPON@+0x6000 live inside this window).
+- NOT bypassing the driver's size validation (kept intact).
+- `tx-off` reg from the reference is NOT added: no driver code looks up that
+  reg-name; laser-off here is via GPIO + optical frontend. All R10/R10b optical
+  protections preserved (no driver change).
+- Regression guard added to verify-hdr2-fit.py: the embedded DTB must carry
+  `0x1fb60000 0x10000` (and must NOT carry `0x1fb60000 0x8000`).
+
+Remaining probe prerequisites audited and present: interrupts mac/dying-gasp
+(interrupt-parent inherited from en7523.dtsi root), resets=<&scu
+EN7523_XPON_MAC_RST> (needs clk patch 202-30, present in the build), airoha,scu,
+phys=<&xpon_phy>, optical-frontends=<&bob> (hardware-confirmed), ethernet=<&gdm2>,
+omci-vendor-id.
+
+Sysupgrade targeting (task #8/#9): platform.sh writes ONLY `tclinux_slave`
+(Slot B); stock Slot A `tclinux` (read-only) is never touched; /overlay is a
+separate `data` MTD partition untouched by the image write; 30 MiB slot guard.
+Upgrades directly from a running v1.0.8.
+
+Embedded DTB confirmed: xmac@1fb60000 reg=<0x1fb60000 0x10000> reg-names="mac"
+status="okay". Verifier PASS incl. the new guard.
+
+### SHA256 (v1.0.9)
+```
+82a4b7bdecc830d2d2fd1359073342fd4ce8718131f78a9fb6a1a810e2e29f99  sysupgrade.bin (v1.0.9, xPON reg 0x10000)
+c4b2fa2f2fdea95ca05e586db47f58ea1edaed8baa80e92728a4da03ac9da724  initramfs-kernel.bin (diagnostic, unchanged)
+```
+Superseded: 7bae2c87… (v1.0.8). Still untested on hardware: GPON O1->O5 bring-up
+after this reg fix, OMCI registration, A/B fallback, UART-less recovery.
+
+### Reproducibility note
+The overlay carries the ~43 GW040NS-specific patches (930/940/950); the base
+airoha target patches (incl. 202-30 clk reset-pulse) come from the base OpenWrt
+checkout the overlay is applied onto, not from the overlay. `apply-overlay.sh`
+onto a vanilla OpenWrt tree will NOT include those base patches.

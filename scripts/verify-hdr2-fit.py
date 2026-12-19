@@ -129,6 +129,13 @@ def verify_fit_common(fit_bytes: bytes, is_initramfs: bool) -> tuple[bytes, byte
         assert "0x6dc0000 0x200000" in dts
         assert "0x6fc0000 0x20000" in dts, "bootflag must be single 128 KiB eraseblock (0x20000)"
         assert "0x140477 0x200" in dts
+        # v1.0.9 regression guard: the xPON MAC "mac" region must be at least
+        # V1_XPON_REGION_SIZE (0x10000) or the driver rejects it with -EINVAL
+        # ("unsupported xPON MAC resource size"). Hardware v1.0.8 shipped 0x8000.
+        assert "0x1fb60000 0x10000" in dts, \
+            "xPON MAC reg must be >= V1_XPON_REGION_SIZE (0x10000); DTB region too small -> probe -EINVAL"
+        assert "0x1fb60000 0x8000" not in dts, \
+            "xPON MAC reg is 0x8000 (the v1.0.8 probe-failure bug) -- must be 0x10000"
         assert 'compatible = "airoha,en7523-thermal";' in dts, "EN7523 thermal DT node missing"
         assert 'type = "critical";' not in dts, "Unexpected critical thermal trip in DTB"
         req_ro = ALL_NAND_PARTS if is_initramfs else PROTECTED_STOCK_PARTS
