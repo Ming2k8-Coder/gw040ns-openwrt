@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Apply the gw040ns-openwrt overlay onto an OpenWrt checkout.
+set -euo pipefail
+
+REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+OWRT_DIR="${1:-$REPO_DIR/openwrt}"
+OPENWRT_REV="9b95be917b2804cf877ca05c078175b37a3a95bf"
+
+if [ ! -d "$OWRT_DIR/.git" ]; then
+	echo "Cloning OpenWrt into $OWRT_DIR ..."
+	git clone https://github.com/openwrt/openwrt.git "$OWRT_DIR"
+	git -C "$OWRT_DIR" checkout "$OPENWRT_REV"
+fi
+
+echo "Updating & installing feeds ..."
+(
+	cd "$OWRT_DIR"
+	./scripts/feeds update -a
+	./scripts/feeds install -a
+)
+
+echo "Applying overlay from $REPO_DIR/overlay -> $OWRT_DIR ..."
+cp -a "$REPO_DIR/overlay/." "$OWRT_DIR/"
+
+chmod +x \
+	"$OWRT_DIR/target/linux/airoha/en7523/base-files/sbin/gw040ns-bootflag" \
+	"$OWRT_DIR/target/linux/airoha/en7523/base-files/sbin/gw040ns-wanport"
+
+echo "Installing config: configs/gw040ns-full.config ..."
+cp "$REPO_DIR/configs/gw040ns-full.config" "$OWRT_DIR/.config"
+(cd "$OWRT_DIR" && make defconfig)
+
+echo "Done! Next run: ./scripts/build.sh $OWRT_DIR"

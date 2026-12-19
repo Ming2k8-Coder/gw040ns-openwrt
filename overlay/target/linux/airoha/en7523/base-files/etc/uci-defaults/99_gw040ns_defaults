@@ -1,0 +1,26 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# First-boot defaults for VNPT iGate GW040-NS
+
+. /lib/functions.sh
+. /lib/functions/system.sh
+
+[ "$(board_name)" = "vnpt,gw040-ns" ] || exit 0
+
+uci -q batch <<-'EOF'
+	set system.@system[0].hostname='GW040-NS'
+	set system.@system[0].zonename='Asia/Ho Chi Minh'
+	set system.@system[0].timezone='ICT-7'
+	commit system
+EOF
+
+base_mac=$(sed -n 's/.*ethaddr=\([0-9a-fA-F:]*\).*/\1/p' /proc/cmdline)
+if [ -n "$base_mac" ]; then
+	uci -q get wireless.default_radio0 >/dev/null && \
+		uci set wireless.default_radio0.macaddr="$(macaddr_add "$base_mac" 1)"
+	uci -q get wireless.default_radio1 >/dev/null && \
+		uci set wireless.default_radio1.macaddr="$(macaddr_add "$base_mac" 2)"
+	uci -q commit wireless
+fi
+
+exit 0

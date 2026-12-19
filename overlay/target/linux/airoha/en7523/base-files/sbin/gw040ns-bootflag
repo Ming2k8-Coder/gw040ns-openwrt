@@ -1,0 +1,60 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Safe A/B bootflag switcher for VNPT iGate GW040-NS.
+# Operates ONLY on the isolated 256 KiB "bootflag" partition (0x06fc0000),
+# never touching read-only "reservearea" (MT7916 EEPROM / EN7571 BoB cal).
+
+set -eu
+
+PART=$(awk -F: '$2 ~ /"bootflag"/ {print $1}' /proc/mtd)
+if [ -z "$PART" ]; then
+	echo "ERROR: 'bootflag' MTD partition not found in /proc/mtd" >&2
+	exit 1
+fi
+DEV="/dev/$PART"
+
+read_flag() {
+	dd if="$DEV" bs=1 count=1 2>/dev/null | hexdump -v -e '1/1 "%02x"'
+}
+
+write_flag() {
+	local val="$1"
+	local hex="$2"
+	local tmp="/tmp/gw040ns_bootflag.bin"
+
+	# Build a single 2048-byte SPI-NAND page: <ascii flag> + 0xff padding
+	printf "%s" "$val" > "$tmp"
+	tr '\000' '\377' < /dev/zero | dd bs=1 count=2047 >> "$tmp" 2>/dev/null
+
+	mtd write "$tmp" bootflag
+	rm -f "$tmp"
+
+	local got
+	got=$(read_flag)
+	if [ "$got" != "$hex" ]; then
+		echo "ERROR: verify failed (expected 0x$hex, read 0x$got)" >&2
+		exit 1
+	fi
+	echo "OK: bootflag set to '$val' (0x$got) on $DEV. Run 'reboot' to switch slot."
+}
+
+case "${1:-status}" in
+	status)
+		cur=$(read_flag)
+		case "$cur" in
+			30) echo "bootflag=0 (0x30) -> Slot A: Stock VNPT (tclinux)" ;;
+			31) echo "bootflag=1 (0x31) -> Slot B: OpenWrt (tclinux_slave)" ;;
+			*)  echo "bootflag=0x$cur -> non-standard (U-Boot defaults to Slot A Stock)" ;;
+		esac
+		;;
+	stock|0)
+		write_flag "0" "30"
+		;;
+	openwrt|1)
+		write_flag "1" "31"
+		;;
+	*)
+		echo "Usage: $0 [status|stock|openwrt]" >&2
+		exit 1
+		;;
+esac

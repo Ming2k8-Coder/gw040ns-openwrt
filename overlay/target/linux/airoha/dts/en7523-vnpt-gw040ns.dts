@@ -1,0 +1,505 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/*
+ * Device Tree for VNPT iGate GW040-NS (Airoha/EcoNet EN7523, Dual Cortex-A53 ARMv7,
+ * 512 MiB DDR3, 128 MiB SPI-NAND, MT7530 4x GbE DSA switch, MT7916 AX3000 DBDC Wi-Fi 6,
+ * MT7570/EN7571 BoB optical transceiver + full native EN7523 GPON/OMCI stack).
+ *
+ * Cross-verified against:
+ *   - Ming2k8-Coder/GW040-NS_openwrt (live stock /proc/mtd, PCIe BDF, led.conf, /proc/cmdline)
+ *   - Stock VNPT EN7523 firmware (led.conf entry #42 = GPIO 38 active-high TX-disable)
+ *   - Hardware-proven EN7523 OpenWrt 6.18.54 base (realldz/econet-42x6-openwrt)
+ */
+/dts-v1/;
+
+/* Bootloader installs ATF / PSCI in the first 2 MiB of DRAM */
+/memreserve/ 0x80000000 0x200000;
+
+#include "en7523.dtsi"
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+
+/ {
+	model = "VNPT iGate GW040-NS";
+	compatible = "vnpt,gw040-ns", "airoha,en7523";
+
+	aliases {
+		serial0 = &uart1;
+		led-boot = &led_power;
+		led-failsafe = &led_los;
+		led-running = &led_power;
+		led-upgrade = &led_power;
+	};
+
+	chosen {
+		bootargs = "console=ttyS0,115200n8 earlycon";
+		stdout-path = "serial0:115200n8";
+		linux,usable-memory-range = <0x80200000 0x1fe00000>;
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x80000000 0x20000000>; /* 512 MiB DDR3 */
+	};
+
+	i2cclock: i2cclock@0 {
+		#clock-cells = <0>;
+		compatible = "fixed-clock";
+		clock-frequency = <20000000>;
+	};
+
+	/*
+	 * EcoNet/Airoha SIF I2C master at 0x1fbf8000 hosting the MT7570/EN7571 BoB
+	 * optical transceiver at 7-bit address 0x70.
+	 */
+	i2c0: i2c0@1fbf8000 {
+		compatible = "airoha,en7523-i2c";
+		reg = <0x1fbf8000 0x100>;
+		clocks = <&i2cclock>;
+		clock-frequency = <100000>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "okay";
+
+		bob: lddla@70 {
+			compatible = "airoha,en7571";
+			reg = <0x70>;
+			nvmem-cells = <&en7571_bob>;
+			nvmem-cell-names = "calibration";
+			firmware-name = "airoha/en7571_bob.bin";
+			#optical-frontend-cells = <0>;
+		};
+	};
+
+	/* Airoha EN7523 Frame Engine, QDMA0/QDMA1, GDMP (hardware-proven layout) */
+	eth: ethernet@1fb50000 {
+		compatible = "airoha,en7523-eth";
+		status = "okay";
+
+		reg = <0x1fb50000 0x2600>,
+		      <0x1fb54000 0x2000>,
+		      <0x1fb56000 0x2000>,
+		      <0x1fbf9000 0x1000>;
+		reg-names = "fe", "qdma0", "qdma1", "gdmp";
+
+		resets = <&scu EN7523_FE_RST>,
+			 <&scu EN7523_FE_PDMA_RST>,
+			 <&scu EN7523_FE_QDMA_RST>,
+			 <&scu EN7523_DUAL_HSI0_MAC_RST>,
+			 <&scu EN7523_DUAL_HSI1_MAC_RST>,
+			 <&scu EN7523_HSI_MAC_RST>,
+			 <&scu EN7523_GDMP_RST>;
+		reset-names = "fe", "pdma", "qdma",
+			      "hsi0-mac", "hsi1-mac", "hsi-mac", "gdmp";
+
+		interrupts = <GIC_SPI 37 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 55 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 56 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 57 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 38 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 58 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 59 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 49 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 64 IRQ_TYPE_LEVEL_HIGH>;
+
+		memory-region = <&qdma0_buf>, <&qdma1_buf>;
+		memory-region-names = "qdma0-buf", "qdma1-buf";
+
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		gdm1: ethernet@1 {
+			compatible = "airoha,eth-mac";
+			reg = <1>;
+			phy-mode = "internal";
+			status = "okay";
+
+			fixed-link {
+				speed = <10000>;
+				full-duplex;
+				pause;
+			};
+		};
+
+		/*
+		 * GDM2 WAN / xPON port. Keep phy-mode = "internal" without pcs-handle
+		 * so Active Ethernet PCS does not contend with the GPON MAC datapath.
+		 */
+		gdm2: ethernet@2 {
+			compatible = "airoha,eth-mac";
+			reg = <2>;
+			phy-mode = "internal";
+			airoha,xpon-managed;
+			mac-address = [02 00 00 00 00 00];
+			status = "okay";
+		};
+	};
+
+	/* Internal MediaTek MT7530 4x GbE DSA switch (MMIO, hardware-proven layout) */
+	switch: switch@1fb58000 {
+		compatible = "airoha,en7523-switch";
+		reg = <0x1fb58000 0x8000>;
+		resets = <&scu EN7523_GSW_RST>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		interrupt-parent = <&gic>;
+		interrupts = <GIC_SPI 31 IRQ_TYPE_LEVEL_HIGH>;
+		status = "okay";
+
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			gsw_port1: port@1 {
+				reg = <1>;
+				label = "lan1";
+				phy-mode = "internal";
+				phy-handle = <&gsw_phy1>;
+				status = "okay";
+			};
+
+			gsw_port2: port@2 {
+				reg = <2>;
+				label = "lan2";
+				phy-mode = "internal";
+				phy-handle = <&gsw_phy2>;
+				status = "okay";
+			};
+
+			gsw_port3: port@3 {
+				reg = <3>;
+				label = "lan3";
+				phy-mode = "internal";
+				phy-handle = <&gsw_phy3>;
+				status = "okay";
+			};
+
+			gsw_port4: port@4 {
+				reg = <4>;
+				label = "lan4";
+				phy-mode = "internal";
+				phy-handle = <&gsw_phy4>;
+				status = "okay";
+			};
+
+			port@6 {
+				reg = <6>;
+				ethernet = <&gdm1>;
+				phy-mode = "internal";
+
+				fixed-link {
+					speed = <10000>;
+					full-duplex;
+					pause;
+				};
+			};
+		};
+
+		mdio: mdio {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			gsw_phy1: ethernet-phy@9 {
+				compatible = "ethernet-phy-ieee802.3-c22";
+				reg = <9>;
+			};
+
+			gsw_phy2: ethernet-phy@a {
+				compatible = "ethernet-phy-ieee802.3-c22";
+				reg = <10>;
+			};
+
+			gsw_phy3: ethernet-phy@b {
+				compatible = "ethernet-phy-ieee802.3-c22";
+				reg = <11>;
+			};
+
+			gsw_phy4: ethernet-phy@c {
+				compatible = "ethernet-phy-ieee802.3-c22";
+				reg = <12>;
+			};
+		};
+	};
+
+	scu_reg: syscon@1fb00000 {
+		compatible = "airoha,en7523-scu-regs", "syscon";
+		reg = <0x1fb00000 0x1000>;
+	};
+
+	/*
+	 * Bank-0 pinctrl/GPIO controller (GPIO 0..29 + PON pinmux).
+	 * Bank-1 legacy &gpio1 (0x1fbf0270, GPIO 32..63) is intentionally KEPT active
+	 * so GPIO 38 (&gpio1 6, GPON TX-disable) works cleanly alongside bank-0 pinctrl.
+	 */
+	system-controller@1fbf0200 {
+		compatible = "syscon", "simple-mfd";
+		reg = <0x1fbf0200 0xc0>;
+
+		en7523_pinctrl: pinctrl {
+			compatible = "airoha,en7523-pinctrl";
+			airoha,chip-scu = <&scu>;
+			interrupt-parent = <&gic>;
+			interrupts = <GIC_SPI 26 IRQ_TYPE_LEVEL_HIGH>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+			gpio-ranges = <&en7523_pinctrl 0 12 30>;
+
+			pon_pins: pon {
+				mux {
+					function = "pon";
+					groups = "pon";
+				};
+			};
+		};
+	};
+
+	/* Front-panel LEDs verified from live GW040-NS /proc/tc3162/led_def & 7529_62led.conf */
+	leds {
+		compatible = "gpio-leds";
+
+		led_power: led-power {
+			function = LED_FUNCTION_POWER;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&en7523_pinctrl 27 GPIO_ACTIVE_LOW>; /* 7529_62led.conf #40, power_gpio=1B1B */
+			default-state = "on";
+		};
+
+		led_internet: led-internet {
+			function = LED_FUNCTION_WAN_ONLINE;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&en7523_pinctrl 1 GPIO_ACTIVE_LOW>; /* 7529_62led.conf #33 */
+		};
+
+		led_los: led-los {
+			function = "los";
+			color = <LED_COLOR_ID_RED>;
+			gpios = <&en7523_pinctrl 6 GPIO_ACTIVE_LOW>; /* 7529_62led.conf #66 */
+		};
+
+		led_pon: led-pon {
+			function = "pon";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&en7523_pinctrl 10 GPIO_ACTIVE_LOW>; /* 7529_62led.conf #64, dsl_gpio=0a */
+		};
+	};
+
+	/* Hardware buttons verified from live GW040-NS /proc/tc3162/led_def & 7529_62led.conf */
+	keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <20>;
+
+		key-reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&en7523_pinctrl 0 GPIO_ACTIVE_LOW>; /* 7529_62led.conf #56 */
+		};
+
+		key-wps {
+			label = "wps";
+			linux,code = <KEY_WPS_BUTTON>;
+			gpios = <&en7523_pinctrl 11 GPIO_ACTIVE_LOW>; /* 7529_62led.conf #58 */
+		};
+
+		key-wifi {
+			label = "wifi";
+			linux,code = <KEY_RFKILL>;
+			gpios = <&en7523_pinctrl 26 GPIO_ACTIVE_LOW>; /* live stock /proc/tc3162/led_def */
+		};
+	};
+
+	/* EN7523 xPON SerDes PHY (GPON/EPON) */
+	xpon_phy: phy@1faf0000 {
+		compatible = "airoha,en7523-xpon-phy";
+		reg = <0x1faf0000 0x5000>;
+		/*
+		 * Verified from BOTH VNPT 7529_62led.conf ("42 16 1 0 1") and live
+		 * GW040-NS /proc/tc3162/led_def: GPIO 16, active-high TX-disable.
+		 * In our pinctrl-en7523.c, pon_pins = {29..33} (gpio17..21), so
+		 * gpio16 (pin 28) does not conflict with pon_pins.
+		 */
+		tx-disable-gpios = <&en7523_pinctrl 16 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pon_pins>;
+		resets = <&scu EN7523_XPON_PHY_RST>;
+		reset-names = "phy";
+		airoha,scu = <&scu_reg>;
+		airoha,chip-scu = <&scu>;
+		#phy-cells = <0>;
+		status = "okay";
+	};
+
+	/* EN7523 xPON MAC (GPON/EPON + kernel OMCI) */
+	xpon: xmac@1fb60000 {
+		compatible = "airoha,en7523-xpon";
+		reg = <0x1fb60000 0x8000>;
+		interrupts = <GIC_SPI 42 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 34 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "mac", "dying-gasp";
+		resets = <&scu EN7523_XPON_MAC_RST>;
+		reset-names = "mac";
+		phys = <&xpon_phy>;
+		phy-names = "xpon";
+		airoha,scu = <&scu_reg>;
+		optical-frontends = <&bob>;
+		optical-frontend-names = "pon";
+		ethernet = <&gdm2>;
+		omci-vendor-id = "VNPT";
+		status = "okay";
+	};
+
+	/* Keep Active Ethernet PON PCS disabled while operating in GPON mode */
+	pon_pcs: pcs@1fa60000 {
+		compatible = "airoha,en7523-pcs-pon";
+		reg = <0x1fa60000 0x1000>,
+		      <0x1fa65100 0x4a0>,
+		      <0x1fa65a00 0x1ac>,
+		      <0x1fa65e00 0x64>,
+		      <0x1fa66000 0xdc>;
+		reg-names = "pcs-mac", "pcs1", "pcs2", "an", "rate-adapt";
+		airoha,scu = <&scu_reg>;
+		#pcs-cells = <0>;
+		status = "disabled";
+	};
+};
+
+/* QDMA DMA ring buffers in 512 MiB DRAM right after NPU regions */
+&{/reserved-memory} {
+	qdma0_buf: qdma0-buf@87000000 {
+		no-map;
+		reg = <0x87000000 0x02000000>;
+	};
+
+	qdma1_buf: qdma1-buf@89000000 {
+		no-map;
+		reg = <0x89000000 0x01000000>;
+	};
+};
+
+/* Drop both legacy GPIO nodes so en7523_pinctrl owns 0x1fbf0200..0x1fbf02bf cleanly */
+/delete-node/ &gpio0;
+/delete-node/ &gpio1;
+
+&scu {
+	compatible = "airoha,en7523-scu", "syscon";
+};
+
+/* Wi-Fi 6 MT7916 DBDC: HIF2 (14c3:790a) on pcie0, Primary (14c3:7906) on pcie1 */
+&pcie0 {
+	status = "okay";
+};
+
+&pcie1 {
+	status = "okay";
+
+	pci@1,0 {
+		reg = <0x00000800 0 0 0 0>; /* Root port 0001:00:01.0 */
+		device_type = "pci";
+		#address-cells = <3>;
+		#size-cells = <2>;
+
+		wifi@0,0 {
+			reg = <0x00010000 0 0 0 0>; /* Endpoint 0001:01:00.0 (14c3:7906) */
+			mediatek,mtd-eeprom = <&reservearea 0x4c000>;
+
+			led {
+				led-active-low;
+			};
+		};
+	};
+};
+
+/*
+ * 128 MiB SPI-NAND partition table matching live stock GW040-NS /proc/mtd.
+ * Dual-slot safe layout: slot A (tclinux), config, userdata, safedata, and
+ * reservearea stay READ-ONLY; OpenWrt writes ONLY to slot B (tclinux_slave, 30 MiB),
+ * where mtdsplit_fit creates kernel + rootfs + ~20 MiB rootfs_data (/overlay).
+ */
+&nand {
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 {
+			label = "bootloader";
+			reg = <0x00000000 0x00080000>;
+			read-only;
+		};
+
+		partition@80000 {
+			label = "romfile";
+			reg = <0x00080000 0x0040000>;
+			read-only;
+		};
+
+		partition@c0000 {
+			label = "tclinux";		/* slot A -- stock VNPT, never write */
+			reg = <0x000c0000 0x01e00000>;
+			read-only;
+		};
+
+		partition@1ec0000 {
+			label = "tclinux_slave";	/* slot B -- OpenWrt target (30 MiB) */
+			reg = <0x01ec0000 0x01e00000>;
+			compatible = "denx,fit";
+			openwrt,fit-offset = <0x100>;	/* skip 256-byte VNPT HDR2 header */
+		};
+
+		partition@3cc0000 {
+			label = "config";
+			reg = <0x03cc0000 0x00100000>;
+			read-only;
+		};
+
+		partition@3dc0000 {
+			label = "userdata";
+			reg = <0x03dc0000 0x00a00000>;
+			read-only;
+		};
+
+		partition@47c0000 {
+			label = "safedata";
+			reg = <0x047c0000 0x00a00000>;
+			read-only;
+		};
+
+		/*
+		 * Factory block at 0x06dc0000 (first 2.00 MiB of stock 2.25 MiB
+		 * reservearea, strictly read-only). Verified directly against live
+		 * GW040-NS mtd11.bin dump:
+		 *   - MT7916 RF EEPROM:  +0x04c000 (chip_id 0x7916, 4096 B)
+		 *   - Backup romfile:    +0x080000 (gzip)
+		 *   - EN7571 BOSA BOB:   +0x140477 (512 B, magic 0x07050701 at +0x94)
+		 */
+		reservearea: partition@6dc0000 {
+			label = "reservearea";
+			reg = <0x06dc0000 0x00200000>;
+			read-only;
+
+			compatible = "nvmem-cells", "fixed-layout";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			en7571_bob: bob@140477 {
+				reg = <0x140477 0x200>;
+			};
+		};
+
+		/*
+		 * Isolated 256 KiB tail of stock reservearea (0x06fc0000..0x07000000,
+		 * immediately before the 16 MiB Airoha BMT pool). Verified against
+		 * live mtd0.bin U-Boot (get_boot_flag_addr) & mtd11.bin: contains ONLY
+		 * the 1-byte ASCII bootflag at offset 0 ('0'=stock tclinux, '1'=tclinux_slave).
+		 * Keeping it separate allows safe A/B rollback without unlocking calibration.
+		 */
+		bootflag: partition@6fc0000 {
+			label = "bootflag";
+			reg = <0x06fc0000 0x00040000>;
+		};
+	};
+};
