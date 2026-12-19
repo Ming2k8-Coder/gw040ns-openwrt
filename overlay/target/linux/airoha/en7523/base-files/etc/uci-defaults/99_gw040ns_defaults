@@ -14,8 +14,22 @@ uci -q batch <<-'EOF'
 	commit system
 EOF
 
+if uci -q get omci.main >/dev/null; then
+	uci -q batch <<-'EOF'
+		set omci.main.olt_profile='generic'
+		set omci.main.olt_profile_force='unspecified'
+		commit omci
+	EOF
+fi
+
 base_mac=$(sed -n 's/.*ethaddr=\([0-9a-fA-F:]*\).*/\1/p' /proc/cmdline)
 if [ -n "$base_mac" ]; then
+	uci -q batch <<-EOF
+		set network.gpon_wan_dev=device
+		set network.gpon_wan_dev.name='eth1'
+		set network.gpon_wan_dev.macaddr='$base_mac'
+		commit network
+	EOF
 	uci -q get wireless.default_radio0 >/dev/null && \
 		uci set wireless.default_radio0.macaddr="$(macaddr_add "$base_mac" 1)"
 	uci -q get wireless.default_radio1 >/dev/null && \

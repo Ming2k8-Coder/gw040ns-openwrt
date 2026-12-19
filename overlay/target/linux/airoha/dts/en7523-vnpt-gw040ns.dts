@@ -130,7 +130,6 @@
 			reg = <2>;
 			phy-mode = "internal";
 			airoha,xpon-managed;
-			mac-address = [02 00 00 00 00 00];
 			status = "okay";
 		};
 	};
