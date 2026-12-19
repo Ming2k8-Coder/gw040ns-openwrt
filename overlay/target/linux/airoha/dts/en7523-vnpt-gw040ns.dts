@@ -229,6 +229,31 @@
 		reg = <0x1fb00000 0x1000>;
 	};
 
+	thermal: thermal-sensor@1efbd000 {
+		compatible = "airoha,en7523-thermal";
+		reg = <0x1efbd000 0x1000>;
+		interrupts = <GIC_SPI 23 IRQ_TYPE_LEVEL_HIGH>;
+		airoha,chip-scu = <&scu>;
+		airoha,scu = <&scu_reg>;
+		#thermal-sensor-cells = <0>;
+	};
+
+	thermal-zones {
+		cpu-thermal {
+			polling-delay-passive = <1000>;
+			polling-delay = <2000>;
+			thermal-sensors = <&thermal>;
+
+			trips {
+				cpu_hot: cpu-hot {
+					temperature = <95000>;
+					hysteresis = <5000>;
+					type = "hot";
+				};
+			};
+		};
+	};
+
 	/*
 	 * Bank-0 pinctrl/GPIO controller (GPIO 0..29 + PON pinmux).
 	 * Both legacy &gpio0 and &gpio1 nodes are deleted below so en7523_pinctrl

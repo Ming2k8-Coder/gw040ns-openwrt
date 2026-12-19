@@ -110,6 +110,7 @@ def verify_fit_common(fit_bytes: bytes, is_initramfs: bool) -> tuple[bytes, byte
     )
     assert b"mangled_rootblock=" in kraw, "CONFIG_MANGLE_BOOTARGS missing from kernel"
     assert b"root= rootfstype=squashfs,jffs2" in kraw, "P0-1 CONFIG_CMDLINE_EXTEND override missing from kernel"
+    assert b"airoha,en7523-thermal" in kraw, "v1.0.4 EN7523 thermal driver missing from kernel"
     assert b"en7523_offload" in kraw, "R5 en7523_offload missing from kernel"
     print(
         f"[PASS] RAM bounds: {load_addr:#x}..{end_addr:#x} ({len(kraw)/1048576:.2f} MiB) "
@@ -128,6 +129,8 @@ def verify_fit_common(fit_bytes: bytes, is_initramfs: bool) -> tuple[bytes, byte
         assert "0x6dc0000 0x200000" in dts
         assert "0x6fc0000 0x20000" in dts, "bootflag must be single 128 KiB eraseblock (0x20000)"
         assert "0x140477 0x200" in dts
+        assert 'compatible = "airoha,en7523-thermal";' in dts, "EN7523 thermal DT node missing"
+        assert 'type = "critical";' not in dts, "Unexpected critical thermal trip in DTB"
         req_ro = ALL_NAND_PARTS if is_initramfs else PROTECTED_STOCK_PARTS
         for part in req_ro:
             m = re.search(rf"{part}\s*\{{[^}}]+\}}", dts)
