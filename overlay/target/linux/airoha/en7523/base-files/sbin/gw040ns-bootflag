@@ -138,6 +138,31 @@ write_flag() {
 		exit 1
 	fi
 
+	# 1b. Sanity-guard the CURRENT content before writing. A real bootflag
+	# byte 0 is only ever 0x30 (stock), 0x31 (OpenWrt) or 0xff (erased/fresh).
+	# Any other value means the 'bootflag' MTD partition is mapped to
+	# unexpected flash content -- most likely a wrong partition offset in the
+	# DTS landing on real data -- so refuse rather than corrupt the wrong
+	# block (which could be hard to recover). Covers every write path
+	# (stock/openwrt/set/toggle), not just toggle. Set GW040NS_FORCE=1 to
+	# override ONLY after verifying the offset against the device's /proc/mtd.
+	local cur0
+	cur0=$(hexdump -v -e '1/1 "%02x"' -n 1 "$TMP_ORIG" 2>/dev/null)
+	case "$cur0" in
+		30|31) : ;;
+		ff) echo "NOTICE: bootflag byte is 0xff (erased/fresh); proceeding." >&2 ;;
+		*)
+			if [ "${GW040NS_FORCE:-0}" = "1" ]; then
+				echo "WARNING: bootflag byte 0x${cur0:-??} is non-standard; writing anyway (GW040NS_FORCE=1)." >&2
+			else
+				echo "ERROR: refusing write -- 'bootflag' byte 0 = 0x${cur0:-??}, not a valid flag (0x30/0x31/0xff)." >&2
+				echo "       The 'bootflag' partition may map to the wrong flash offset." >&2
+				echo "       Verify /proc/mtd offsets on the device, or set GW040NS_FORCE=1 to override." >&2
+				exit 1
+			fi
+			;;
+	esac
+
 	# 2. Patch ONLY byte 0 while preserving bytes 1..131071 intact
 	printf "%s" "$val" > "$TMP_MOD"
 	if ! dd if="$TMP_ORIG" bs=1 skip=1 count=2047 >> "$TMP_MOD" 2>/dev/null; then
