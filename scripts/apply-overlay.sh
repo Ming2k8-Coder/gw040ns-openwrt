@@ -23,6 +23,7 @@ echo "Applying overlay from $REPO_DIR/overlay -> $OWRT_DIR ..."
 cp -a "$REPO_DIR/overlay/." "$OWRT_DIR/"
 
 chmod +x \
+	"$OWRT_DIR/target/linux/airoha/en7523/base-files/sbin/gw040ns-bmt-inspect" \
 	"$OWRT_DIR/target/linux/airoha/en7523/base-files/sbin/gw040ns-bootflag" \
 	"$OWRT_DIR/target/linux/airoha/en7523/base-files/sbin/gw040ns-wanport"
 

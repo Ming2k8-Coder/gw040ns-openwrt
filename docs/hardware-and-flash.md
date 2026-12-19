@@ -17,12 +17,17 @@ Flash SPI-NAND 128 MiB (`erasesize = 0x20000` = 128 KiB, page 2048 B). Vùng 16 
 | `bootflag` | `0x06fc0000` | **128 KiB (`0x20000`)** | **Read/Write** *(read-only ở ảnh RAM-boot)* | **Đúng 1 eraseblock cô lập** — chỉ chứa 1 byte `bootflag` (`'0'`/`'1'`) tại `+0x0`; `gw040ns-bootflag` đọc-sửa-ghi trọn 128 KiB + `cmp` toàn block |
 | `bmt_pool` *(chỉ map ở ảnh RAM-boot R7/R8)* | `0x07000000` | 16 MiB (`0x1000000`) | **`read-only`** *(không map ở bản sysupgrade)* | Vùng **EcoNet BMT/BBT** (`"BMT"` + `"RAWB"`) chỉ mở đọc trên ảnh R7/R8 để `/sbin/gw040ns-bmt-inspect` kiểm tra trước khi cài Flash |
 
-### Lưu ý P0 — Quản lý Bad Block NAND (EcoNet BMT / BBT)
+### Lưu ý P0 — Quản lý Bad Block NAND (EcoNet BMT / BBT) & SPI-NAND ECC Strap
 
-Bootloader gốc sử dụng **EcoNet BMT v1 (`"BMT"`) + BBT (`"RAWB"`)** nằm trong 16 MiB cuối (`0x07000000..0x08000000`).
+Bootloader gốc sử dụng **EcoNet BMT v1 (`"BMT"`) + BBT (`"RAWB"`) hai tầng** nằm trong 16 MiB cuối (`0x07000000..0x08000000`): tầng 1 dịch trượt logical block qua các bad block trong `RAWB` (`0x81e137b8`/`0x81e13bcc`), tầng 2 ánh xạ lại theo `BMT` (`0x81e13b70`).
 - **Tuyệt đối không bật `mediatek,bmt-v2`**: định dạng v2 không tương thích BMT v1 của EcoNet và sẽ ghi đè bảng ánh xạ.
-- **Không bật mù quáng `airoha_bmt.c` gốc**: hàm `init()` trong `airoha_bmt.c` upstream tự gọi `reconstruct_from_oob()` (xóa và ghi đè BMT/BBT lên NAND) nếu parse không khớp.
-- **Quy trình đúng (R7 → R8)**: Boot RAM bằng ảnh `initramfs-kernel.bin` (100% `read-only`), chạy `/sbin/gw040ns-bmt-inspect` để đọc trực tiếp bảng `"BMT"`/`"RAWB"` thực tế trên chip NAND của máy bạn (kiểm tra số entry remap = `0` hay `> 0`) trước khi quyết định ghi vĩnh viễn vào Flash.
+- **Không bật `900-airoha-bmt-support.patch` (`airoha_bmt.c`)**: driver này bỏ sót hoàn toàn tầng 1 (`RAWB` shift) và tự gọi `reconstruct_from_oob()` ghi đè NAND nếu parse không khớp.
+- **Cổng SPI-NAND ECC Strap (`SCU[0x1fb00284]` BIT(8))**: U-Boot gốc chọn Flash On-Die ECC khi `BIT(8) == 0` và SNFI HW BCH ECC khi `BIT(8) == 1`; Linux `spi-airoha-snfi.c` chỉ dùng Flash On-Die ECC. Phải xác nhận `SCU[0x1fb00284] & 0x100 == 0` và SHA-256 của `bootloader`/`romfile`/`reservearea`/`bootflag` khớp với bản dump gốc trước mọi thao tác ghi Flash.
+- **Quy trình đúng (R7 → R8)**: Boot RAM bằng ảnh `initramfs-kernel.bin` (100% `read-only`, tắt GPON/BoB/PCIe, 0 `.ko` GPON/Wi-Fi), chạy `/sbin/gw040ns-bmt-inspect` (`ucode`, fail-closed) để kiểm tra **cả hai** bảng `"BMT"` (`entries == 0`, checksum u8 trên `bmt_blks*4` byte) và `"RAWB"` (`bad_blocks == 0`, checksum u16 trên 500 byte) trên đủ `128/128` block, đồng thời đối chiếu 4 mã SHA-256 phân vùng gốc trước khi quyết định ghi vào Flash.
+
+### Nhiệt độ & Quản lý nguồn EN7523 (Kết quả dịch ngược FW gốc)
+- Kernel gốc (`mtd2`, Linux 4.4.115) **không có `cpufreq`, không có `cpuidle` chuyên biệt ngoài `WFI`, không có quạt, và không có cơ chế throttling/shutdown nhiệt SoC** (`thermal.ko` chỉ cung cấp CLI debug `tml`; MT7916 tự bảo vệ nhiệt ở firmware MCU Wi-Fi ở ngưỡng `110°C/120°C`).
+- BL2 (`mtd0`) đã tự sao chép hiệu chuẩn eFuse nhiệt vào `0x1efbdf20..0x1efbdf28` (`PTPSPARE0..2`) từ lúc khởi động; cảm biến TADC nằm trên Chip-SCU `0x1fa20000` (`PLLRG_PROTECT=0x264` khóa `0x80`, `PWD_TADC=0x2ec`, `DOUT_TADC=0x2f0`). Driver cảm biến nhiệt chỉ-đọc Linux 6.18 đang chờ kiểm chứng thanh ghi thực tế trên bo thật trước khi tích hợp.
 
 > **Tại sao tách `bootflag` (`0x06fc0000`, 128 KiB) ra khỏi `reservearea` (`0x06dc0000`)?**
 > Qua phân tích `mtd11.bin` thực tế, vùng `0x200000..0x240000` chỉ chứa duy nhất 1 byte `0x30`/`0x31` tại `+0x200000`, phần còn lại là `0xFF`, và 128 KiB ngay trước nó (`0x1e0000..0x200000`) cũng trống hoàn toàn (`0xFF`). Thu gọn đúng 1 eraseblock 128 KiB (`0x06fc0000..0x06fe0000`) cho phép OpenWrt chuyển slot bằng `/sbin/gw040ns-bootflag` trong phạm vi nhỏ nhất có thể, đồng thời khóa **100% dữ liệu hiệu chuẩn Wi-Fi/quang ở trạng thái `read-only` tuyệt đối**. Trong ảnh thử nghiệm RAM (`initramfs-kernel.bin`), **cả `tclinux_slave` lẫn `bootflag` đều bị khóa `read-only`**.

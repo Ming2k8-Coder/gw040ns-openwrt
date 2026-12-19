@@ -20,6 +20,7 @@ cd "$OWRT_DIR"
 echo "=== Pass 1: Building full R1-R6 sysupgrade image ==="
 cp "$REPO_DIR/configs/gw040ns-full.config" .config
 make defconfig >/dev/null
+make package/base-files/clean
 make -j"$(nproc)"
 
 cp -f "$IMG_DIR/openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin" "$OUT_DIR/"
@@ -30,12 +31,12 @@ cp "$REPO_DIR/configs/gw040ns-ramboot.config" .config
 make defconfig >/dev/null
 make target/compile package/compile package/install -j"$(nproc)"
 
-# Disable GPON/optical & Wi-Fi autoload in R7 RAM-boot image (keep .ko in /lib/modules for manual modprobe)
-mkdir -p "$ROOT_DIR/etc/modules-manual.d"
-for m in airoha-xpon airoha-lddla phy-airoha-xpon optical-frontend xpon xpon-oam xpon-omci mt7915e; do
-	[ -f "$ROOT_DIR/etc/modules.d/$m" ] && mv "$ROOT_DIR/etc/modules.d/$m" "$ROOT_DIR/etc/modules-manual.d/$m"
-done
-rm -f "$ROOT_DIR/etc/rc.d/"*omci*
+# Hard gate: ZERO GPON/optical or Wi-Fi .ko modules may exist in R7 diagnostic initramfs
+if find "$ROOT_DIR/lib/modules" -name '*.ko' -printf '%f\n' | \
+	grep -E '^(airoha[-_]xpon|airoha[-_]lddla|phy-airoha-xpon|optical[_-]frontend|xpon|omci|mt7915|mt76|mac80211|cfg80211)'; then
+	echo "ERROR: forbidden GPON/Wi-Fi .ko module found in R7 diagnostic initramfs!" >&2
+	exit 1
+fi
 
 make target/linux/install -j"$(nproc)"
 cp -f "$IMG_DIR/openwrt-airoha-en7523-vnpt_gw040-ns-initramfs-kernel.bin" "$OUT_DIR/"

@@ -6,7 +6,7 @@
  *
  * Cross-verified against:
  *   - Ming2k8-Coder/GW040-NS_openwrt (live stock /proc/mtd, PCIe BDF, led.conf, /proc/cmdline)
- *   - Stock VNPT EN7523 firmware (led.conf entry #42 = GPIO 38 active-high TX-disable)
+ *   - Stock VNPT EN7523 firmware (led.conf entry #42 = GPIO 16 active-high TX-disable)
  *   - Hardware-proven EN7523 OpenWrt 6.18.54 base (realldz/econet-42x6-openwrt)
  */
 /dts-v1/;
@@ -231,8 +231,8 @@
 
 	/*
 	 * Bank-0 pinctrl/GPIO controller (GPIO 0..29 + PON pinmux).
-	 * Bank-1 legacy &gpio1 (0x1fbf0270, GPIO 32..63) is intentionally KEPT active
-	 * so GPIO 38 (&gpio1 6, GPON TX-disable) works cleanly alongside bank-0 pinctrl.
+	 * Both legacy &gpio0 and &gpio1 nodes are deleted below so en7523_pinctrl
+	 * owns 0x1fbf0200..0x1fbf02bf cleanly; GPON TX-disable uses GPIO 16.
 	 */
 	system-controller@1fbf0200 {
 		compatible = "syscon", "simple-mfd";

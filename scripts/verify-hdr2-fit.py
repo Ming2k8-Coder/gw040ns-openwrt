@@ -109,6 +109,7 @@ def verify_fit_common(fit_bytes: bytes, is_initramfs: bool) -> tuple[bytes, byte
         f"(exceeds limit by {-margin:,} B)"
     )
     assert b"mangled_rootblock=" in kraw, "CONFIG_MANGLE_BOOTARGS missing from kernel"
+    assert b"root= rootfstype=squashfs,jffs2" in kraw, "P0-1 CONFIG_CMDLINE_EXTEND override missing from kernel"
     assert b"en7523_offload" in kraw, "R5 en7523_offload missing from kernel"
     print(
         f"[PASS] RAM bounds: {load_addr:#x}..{end_addr:#x} ({len(kraw)/1048576:.2f} MiB) "
@@ -132,7 +133,10 @@ def verify_fit_common(fit_bytes: bytes, is_initramfs: bool) -> tuple[bytes, byte
             m = re.search(rf"{part}\s*\{{[^}}]+\}}", dts)
             assert m and "read-only;" in m.group(0), f"{part} is NOT read-only!"
         if is_initramfs:
-            print("[PASS] Embedded DTB (R7/R8 RAM-boot): ALL 10 SPI-NAND partitions (incl. bmt_pool) strictly read-only!")
+            for dis_node in ("xmac@1fb60000", "phy@1faf0000", "lddla@70", "pcie@1fa91000", "pcie@1fa92000"):
+                m = re.search(rf"{dis_node}\s*\{{(.*?)\n\t?\}};", dts, re.S)
+                assert m and 'status = "disabled";' in m.group(1), f"{dis_node} is NOT disabled in ramboot DTB!"
+            print("[PASS] Embedded DTB (R7/R8 RAM-boot): ALL 10 SPI-NAND partitions read-only + GPON/BoB/PCIe disabled!")
         else:
             print("[PASS] Embedded DTB (Sysupgrade): 7 stock parts read-only, bootflag=128 KiB (0x20000), BoB@140477")
     except FileNotFoundError:

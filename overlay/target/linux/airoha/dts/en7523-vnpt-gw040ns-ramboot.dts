@@ -3,11 +3,34 @@
  * Safe R7/R8 RAM-boot (initramfs) Device Tree for VNPT iGate GW040-NS.
  *
  * Inherits the full GW040-NS hardware tree, forces EVERY SPI-NAND partition
- * strictly read-only (including tclinux_slave and bootflag), and exposes the
- * trailing 16 MiB vendor BMT pool (0x07000000..0x08000000) strictly read-only
- * so /sbin/gw040ns-bmt-inspect can audit the vendor BMT/RAWB tables safely.
+ * strictly read-only (including tclinux_slave and bootflag), disables all
+ * GPON/optical and PCIe/Wi-Fi hardware nodes (&xpon, &xpon_phy, &bob, &pcie0,
+ * &pcie1) so no laser or RF hardware is initialized during RAM diagnostics,
+ * and exposes the trailing 16 MiB vendor BMT pool (0x07000000..0x08000000)
+ * strictly read-only so /sbin/gw040ns-bmt-inspect can audit vendor BMT/RAWB
+ * tables safely.
  */
 #include "en7523-vnpt-gw040ns.dts"
+
+&xpon {
+	status = "disabled";
+};
+
+&xpon_phy {
+	status = "disabled";
+};
+
+&bob {
+	status = "disabled";
+};
+
+&pcie0 {
+	status = "disabled";
+};
+
+&pcie1 {
+	status = "disabled";
+};
 
 &tclinux_slave {
 	read-only;

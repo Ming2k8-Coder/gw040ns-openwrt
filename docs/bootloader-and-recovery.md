@@ -16,7 +16,7 @@ Tài liệu này tổng hợp kết quả dịch ngược trực tiếp U-Boot g
      - `/images/kernel@1` (LZMA, `load = <0x80208000>`, `entry = <0x80208000>`)
      - `/images/filesystem@1` (marker 4 byte trong OpenWrt; phần đuôi FIT sau `filesystem@1` phải `<= 2048 B`)
      - `/configurations/conf@1` làm `default`.
-   - Khi `bootflag == 1` (Slot B), U-Boot truyền `root=/dev/mtdblock6 ro ... bootflag=1 ethaddr=...` qua `/chosen/bootargs`. OpenWrt bật **`CONFIG_MANGLE_BOOTARGS=y`** để đổi thành `mangled_rootblock=6`, giúp `CONFIG_MTD_ROOTFS_ROOT_DEV` tự động mount đúng phân vùng `rootfs` SquashFS do `mtdsplit_fit` (`openwrt,fit-offset = <0x100>`) tách ra.
+   - Khi `bootflag == 1` (Slot B), U-Boot gốc (`0x81e0d460`) chèn cứng `root=/dev/mtdblock6 ro ... bootflag=1 ethaddr=...` vào `/chosen/bootargs`. Trên bảng phân vùng OpenWrt + `mtdsplit_fit`, `mtd5` là `rootfs` SquashFS còn `mtd6` là `rootfs_data` trống (`0xFF`) — nếu giữ `CONFIG_CMDLINE_FROM_BOOTLOADER=y`, `prepare_namespace()` (`init/do_mounts.c:512`) sẽ ghi đè `ROOT_DEV` bằng `(31,6)` gây **kernel panic 100% ở Slot B**. Từ **`v1.0.3-gw040ns`**, kernel bật **`CONFIG_CMDLINE_EXTEND=y`** với **`CONFIG_CMDLINE="root= rootfstype=squashfs,jffs2"`**: tham số `root=` ở cuối xóa `saved_root_name` để `CONFIG_MTD_ROOTFS_ROOT_DEV` mount đúng `mtd5` (`rootfs`), đồng thời **giữ nguyên `ethaddr=` và `bootflag=`** từ U-Boot.
 
 ---
 
@@ -32,10 +32,10 @@ Giới hạn tối đa của kernel sau giải nén tại loadaddr mặc định
 Nếu kích thước `Image` sau giải nén vượt quá `21.97 MiB`, vùng giải nén sẽ ghi đè lên ảnh FIT tại `0x81800000` và U-Boot sẽ dừng với lỗi:
 `ERROR: new format image overwritten - must RESET the board to recover`.
 
-Do đó từ **`v1.0.1-gw040ns`**:
+Do đó từ **`v1.0.3-gw040ns`**:
 - **`squashfs-sysupgrade.bin`**: nhân sạch chỉ `~12.55 MiB` sau giải nén (`0x80208000..0x80E948A0`, **dư `+9.42 MiB`** dưới `0x81800000`).
-- **`initramfs-kernel.bin`**: dùng nén **`CONFIG_TARGET_INITRAMFS_COMPRESSION_XZ=y`** (tối giản, bỏ `prplmesh`/`mt7915-firmware`) để tổng `Image` sau giải nén **nhỏ hơn `21.97 MiB`** (dư an toàn dưới `0x81800000`) và **khóa `read-only` 100% toàn bộ 9 phân vùng SPI-NAND**.
-- Mọi bản build đều bị kiểm tra cứng giới hạn `end < 0x81800000` bởi [`scripts/verify-hdr2-fit.py`](../scripts/verify-hdr2-fit.py).
+- **`initramfs-kernel.bin`**: dùng nén **`CONFIG_TARGET_INITRAMFS_COMPRESSION_XZ=y`** và loại bỏ hoàn toàn mọi `.ko` GPON/Wi-Fi nên file chỉ `9.29 MiB`, tổng `Image` sau giải nén chỉ **`17.55 MiB`** (**dư `+4.42 MiB`** dưới `0x81800000`), **khóa `read-only` 100% toàn bộ 10 phân vùng SPI-NAND** và tắt cứng `&xpon`/`&xpon_phy`/`&bob`/`&pcie0`/`&pcie1` trong DTB.
+- Mọi bản build đều bị kiểm tra cứng giới hạn `end < 0x81800000`, `root= rootfstype=squashfs,jffs2` và DTB safety bởi [`scripts/verify-hdr2-fit.py`](../scripts/verify-hdr2-fit.py), đồng thời đã kiểm chứng giải nén byte-for-byte bằng đúng hàm `lzmaBuffToBuffDecompress` (`0x81e1fee4`) của U-Boot gốc qua Unicorn ARMv7.
 
 ---
 
@@ -60,8 +60,9 @@ Do đó từ **`v1.0.1-gw040ns`**:
 1. **Auto-rollback của U-Boot (`0x81e05ec8 → 0x81e1c734`) — CHỈ có tác dụng ở tầng U-Boot**:
    - Nếu `flash imgread` hoặc `bootm` thất bại *trước* khi nhảy vào Linux, U-Boot tự gọi `bootflag swap` (`1→0`) để boot lại Slot A (FW gốc VNPT).
    - **KHÔNG có boot counter hay watchdog rollback** nếu Linux đã khởi chạy tại `0x80208000` rồi mới treo/panic giữa chừng.
-2. **Hạn chế Race-Condition của TFTP 3 giây trong `mtd0.bin`**:
-   - Dù U-Boot có trình xử lý TFTP nhận `tclinux.bin` (`0x81e1ca1c`, ghi vào Slot A `0x00c0000` và đặt `bootflag = 0`), hàm `serial_tstc()` (`0x81e008a8`) trong vòng đếm ngược `bootdelay=3` **KHÔNG kiểm tra cờ TFTP (`0x81ed45c8`)** — nó chỉ dừng đếm ngược trên phím UART hoặc cờ `MultiUpgrade` (`0x81fd4614`, gói multicast `TCBulkFW`).
-   - Do đó gửi `tftp put tclinux.bin` đơn lẻ trong 3 giây có nguy cơ bị hết `bootdelay` và bị `disable_interrupts()` (`0x81e0d388`) ngắt ngang giữa chừng. **Không gửi gói `TCBulkFW` thử nghiệm trên modem chính** vì nhánh này đi trực tiếp vào logic ghi Flash của MultiUpgrade.
+2. **Không có nút bấm GPIO recovery hay HTTP web recovery trong `mtd0.bin`**:
+   - Mọi thao tác GPIO trong `uboot.bin` chỉ điều khiển LED xuất ra; nút Reset/WPS không bao giờ được đọc ở U-Boot.
+   - `Uip` không có máy chủ HTTP/HTML; chỉ mở Ethernet `192.168.1.1` chờ TFTP `tclinux.bin`/`tcboot.bin` (`0x81e1ca80`, ghi trực tiếp NAND) và gói multicast `TCBulkFW` (`0x81e1c060`, ghi trực tiếp NAND).
+   - Hàm `serial_tstc()` (`0x81e008a8`) trong vòng đếm ngược `bootdelay=3` **KHÔNG kiểm tra cờ TFTP (`0x81ed45c8`)** — nó chỉ dừng đếm ngược trên phím UART hoặc cờ `MultiUpgrade` (`0x81fd4614`). Do đó gửi `tftp put tclinux.bin` đơn lẻ trong 3 giây có nguy cơ bị `disable_interrupts()` (`0x81e0d388`) ngắt ngang giữa chừng. **Không gửi gói `TCBulkFW` thử nghiệm trên modem chính** vì nhánh này ghi trực tiếp Flash.
 3. **Phương án phục hồi chắc chắn nhất**:
    - Dùng **USB-to-TTL 3.3V (UART)** để có shell U-Boot đầy đủ (`tftpboot` / `bootflag swap` / boot RAM `initramfs`), hoặc thử nghiệm trên một modem GW040-NS dự phòng trước khi thao tác trên đường truyền Internet chính.
