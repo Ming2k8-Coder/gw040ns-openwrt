@@ -1,0 +1,113 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# 100% READ-ONLY diagnostic tool for VNPT iGate GW040-NS (R8 / R9).
+# Inspects:
+#   1. Factory calibration headers in read-only "reservearea" (MT7916 @ +0x4c000, EN7571 BoB @ +0x140477)
+#   2. Current bootflag byte in "bootflag" (+0x0)
+#   3. EcoNet/Airoha BMT ("BMT") & BBT ("RAWB") tables inside read-only "bmt_pool"
+# NEVER writes to or erases any MTD device.
+
+set -eu
+
+find_mtd() {
+	awk -F: -v lbl="\"$1\"" '$2 ~ lbl {print $1}' /proc/mtd
+}
+
+echo "=== GW040-NS Read-Only NAND / BMT / Calibration Inspector ==="
+cat /proc/mtd
+
+# 1. Check reservearea calibration headers (read-only)
+RES_MTD=$(find_mtd "reservearea" || true)
+if [ -n "$RES_MTD" ] && [ -r "/dev/$RES_MTD" ]; then
+	echo ""
+	echo "--- reservearea (/dev/$RES_MTD) Calibration Checks ---"
+	# +0x04c000 = 311296 = 152 * 2048
+	EE_ID=$(dd if="/dev/$RES_MTD" bs=2048 skip=152 count=1 2>/dev/null | dd bs=1 count=2 2>/dev/null | hexdump -v -e '1/2 "%04x"')
+	echo "  MT7916 EEPROM chip_id @ +0x04c000 : 0x${EE_ID:-????} (expected 0x7916)"
+
+	# +0x140477 + 0x94 = 0x14050b = 1312011 = 640 * 2048 + 1291
+	BOB_MAGIC=$(dd if="/dev/$RES_MTD" bs=2048 skip=640 count=1 2>/dev/null | dd bs=1 skip=1291 count=4 2>/dev/null | hexdump -v -e '1/4 "%08x"')
+	echo "  EN7571 BoB magic @ +0x140477+0x94 : 0x${BOB_MAGIC:-????????} (expected 0x07050701)"
+else
+	echo "  [WARN] reservearea partition not readable"
+fi
+
+# 2. Check bootflag byte (read-only)
+BF_MTD=$(find_mtd "bootflag" || true)
+if [ -n "$BF_MTD" ] && [ -r "/dev/$BF_MTD" ]; then
+	BF_HEX=$(dd if="/dev/$BF_MTD" bs=1 count=1 2>/dev/null | hexdump -v -e '1/1 "%02x"')
+	echo "  bootflag (/dev/$BF_MTD @ +0x0)    : 0x${BF_HEX:-??} ('0'=0x30 Stock, '1'=0x31 OpenWrt)"
+fi
+
+# 3. Scan read-only bmt_pool (0x07000000..0x08000000, 128 x 128 KiB blocks) for "BMT" and "RAWB"
+BMT_MTD=$(find_mtd "bmt_pool" || true)
+if [ -z "$BMT_MTD" ] || [ ! -r "/dev/$BMT_MTD" ]; then
+	echo ""
+	echo "--- bmt_pool not mapped in this DTS (available in R7/R8 RAM-boot diagnostic image) ---"
+	exit 0
+fi
+
+TMP_PG="/tmp/gw040ns_bmt_pg.bin"
+trap 'rm -f "$TMP_PG"' EXIT
+
+echo ""
+echo "--- Scanning read-only bmt_pool (/dev/$BMT_MTD, blocks 896..1023) ---"
+FOUND_BMT=0
+FOUND_BBT=0
+BLK=0
+while [ "$BLK" -lt 128 ]; do
+	# Read first 2048-byte page of each 128 KiB eraseblock (64 pages per block)
+	PG=$((BLK * 64))
+	dd if="/dev/$BMT_MTD" of="$TMP_PG" bs=2048 skip="$PG" count=1 2>/dev/null || true
+	[ -s "$TMP_PG" ] || break
+	SIG3=$(dd if="$TMP_PG" bs=1 count=3 2>/dev/null | tr -dc 'A-Z')
+	SIG4=$(dd if="$TMP_PG" bs=1 count=4 2>/dev/null | tr -dc 'A-Z')
+
+	if [ "$SIG3" = "BMT" ]; then
+		FOUND_BMT=1
+		PHYS_BLK=$((896 + BLK))
+		OFF=$((BLK * 131072))
+		set -- $(dd if="$TMP_PG" bs=1 count=7 2>/dev/null | hexdump -v -e '1/1 "%02x "')
+		VER=$((0x$4))
+		BAD=$((0x$5))
+		SZ=$((0x$6))
+		CHK="$7"
+		echo "  [FOUND BMT] pool_blk=$BLK (phys_blk=$PHYS_BLK, off=$(printf '0x%x' $((0x7000000 + OFF))))"
+		echo "              version=$VER bad_count=$BAD entries=$SZ checksum=0x$CHK"
+		if [ "$SZ" -gt 0 ] && [ "$SZ" -le 250 ]; then
+			echo "              Remapped entries (logical_blk -> phys_blk):"
+			I=0
+			while [ "$I" -lt "$SZ" ]; do
+				EOFF=$((20 + I * 4))
+				PAIR=$(dd if="$TMP_PG" bs=1 skip="$EOFF" count=4 2>/dev/null | hexdump -v -e '2/2 "%u "')
+				echo "                entry[$I]: $PAIR"
+				I=$((I + 1))
+			done
+		else
+			echo "              (0 remapped blocks -- linear 1:1 mapping active)"
+		fi
+	elif [ "$SIG4" = "RAWB" ]; then
+		FOUND_BBT=1
+		PHYS_BLK=$((896 + BLK))
+		OFF=$((BLK * 131072))
+		set -- $(dd if="$TMP_PG" bs=1 count=10 2>/dev/null | hexdump -v -e '1/1 "%02x "')
+		VER=$((0x$9))
+		SZ=$((0x${10}))
+		echo "  [FOUND RAWB/BBT] pool_blk=$BLK (phys_blk=$PHYS_BLK, off=$(printf '0x%x' $((0x7000000 + OFF))))"
+		echo "                   version=$VER bad_blocks=$SZ"
+		if [ "$SZ" -gt 0 ] && [ "$SZ" -le 250 ]; then
+			I=0
+			while [ "$I" -lt "$SZ" ]; do
+				EOFF=$((12 + I * 2))
+				BB=$(dd if="$TMP_PG" bs=1 skip="$EOFF" count=2 2>/dev/null | hexdump -v -e '1/2 "%u"')
+				echo "                     bad_blk[$I]: $BB"
+				I=$((I + 1))
+			done
+		fi
+	fi
+	BLK=$((BLK + 1))
+done
+
+[ "$FOUND_BMT" -eq 0 ] && echo "  [INFO] No 'BMT' signature found in bmt_pool blocks 896..1023"
+[ "$FOUND_BBT" -eq 0 ] && echo "  [INFO] No 'RAWB' signature found in bmt_pool blocks 896..1023"
+echo "=== Inspection complete (0 writes performed) ==="

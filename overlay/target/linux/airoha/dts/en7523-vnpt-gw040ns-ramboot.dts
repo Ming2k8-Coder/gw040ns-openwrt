@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 /*
- * Safe RAM-boot (initramfs) Device Tree for VNPT iGate GW040-NS.
+ * Safe R7/R8 RAM-boot (initramfs) Device Tree for VNPT iGate GW040-NS.
  *
- * Inherits the full GW040-NS hardware tree and forces EVERY SPI-NAND
- * partition strictly read-only (including tclinux_slave and bootflag)
- * so RAM-boot testing cannot modify flash even by accident.
+ * Inherits the full GW040-NS hardware tree, forces EVERY SPI-NAND partition
+ * strictly read-only (including tclinux_slave and bootflag), and exposes the
+ * trailing 16 MiB vendor BMT pool (0x07000000..0x08000000) strictly read-only
+ * so /sbin/gw040ns-bmt-inspect can audit the vendor BMT/RAWB tables safely.
  */
 #include "en7523-vnpt-gw040ns.dts"
 
@@ -14,4 +15,14 @@
 
 &bootflag {
 	read-only;
+};
+
+&nand {
+	partitions {
+		bmt_pool: partition@7000000 {
+			label = "bmt_pool";
+			reg = <0x07000000 0x01000000>;
+			read-only;
+		};
+	};
 };

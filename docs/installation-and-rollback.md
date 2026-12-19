@@ -21,16 +21,37 @@ sha256sum gw040ns-backup/mtd*.bin > gw040ns-backup/SHA256SUMS
 
 ---
 
-## 2. Thử nghiệm An toàn Trên RAM Trước (Khuyên dùng khi có UART)
+## 2. Thử nghiệm An toàn Trên RAM Trước (Chuẩn R7 / R8 / R9 / R10 — Khuyên dùng khi có UART)
 
-Ảnh `openwrt-airoha-en7523-vnpt_gw040-ns-initramfs-kernel.bin` (từ `v1.0.1-gw040ns` trở đi):
-- Dùng nén XZ bên trong kernel, dung lượng giải nén **`< 21.97 MiB`** → boot an toàn ngay cả tại `loadaddr = 0x81800000` mặc định, **không chồng lấn RAM**.
-- **Khóa `read-only` 100% toàn bộ 9 phân vùng SPI-NAND** (kể cả `tclinux_slave` và `bootflag`) — tuyệt đối không thể ghi đè Flash khi test RAM.
+Ảnh `openwrt-airoha-en7523-vnpt_gw040-ns-initramfs-kernel.bin` (từ **`v1.0.2-gw040ns`** trở đi):
+- Dùng nén XZ bên trong kernel, dung lượng giải nén **`< 21.97 MiB`** (`~19.5 MiB`, đã xác minh giải nén byte-for-byte bằng đúng mã ARM LZMA của `mtd0.bin`) → boot an toàn tại `loadaddr = 0x81800000`, **0 byte chồng lấn RAM**.
+- **Khóa `read-only` 100% toàn bộ 10 phân vùng SPI-NAND** (kể cả `tclinux_slave`, `bootflag`, và thêm `bmt_pool` `0x07000000..0x08000000` chỉ đọc).
+- **Tắt tự nạp cả GPON/quang lẫn Wi-Fi khi khởi động** (các file autoload đã chuyển sang `/etc/modules-manual.d/`, toàn bộ `.ko` vẫn nằm sẵn trong `/lib/modules/6.18.54/` để nạp thủ công từng bước).
 
-Trong shell U-Boot qua UART:
 ```text
+# Trong shell U-Boot qua UART:
 tftpboot 0x81800000 openwrt-airoha-en7523-vnpt_gw040-ns-initramfs-kernel.bin
 bootm 0x81800000
+```
+
+Sau khi vào được SSH OpenWrt trên RAM, thực hiện tuần tự các bước chẩn đoán chỉ đọc:
+```sh
+# R8: Kiểm tra BMT/BBT thực tế & calibration trong reservearea (0 lượt ghi Flash)
+gw040ns-bmt-inspect
+
+# R9: Nạp thủ công Wi-Fi MT7916 và xác minh đọc ĐÚNG EEPROM thật (KHÔNG fallback default!)
+modprobe mt7915e
+dmesg | grep -iE 'mt7915|eeprom'    # KHÔNG được xuất hiện "eeprom load fail, use default bin"
+
+# R10: (ĐÃ RÚT DÂY NHẢY QUANG!) Nạp thủ công stack quang & kiểm tra BoB calibrated=1
+modprobe optical_frontend
+modprobe airoha_lddla
+cat /sys/class/optical_frontend/*/calibrated   # PHẢI trả về 1
+modprobe phy-airoha-xpon
+modprobe xpon
+modprobe omci
+modprobe airoha-xpon
+dmesg | grep -iE 'lddla|xpon|o7|calibrated'
 ```
 
 ---

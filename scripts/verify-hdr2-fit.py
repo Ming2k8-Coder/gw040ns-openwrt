@@ -42,6 +42,7 @@ PROTECTED_STOCK_PARTS = (
 ALL_NAND_PARTS = PROTECTED_STOCK_PARTS + (
     "partition@1ec0000",  # tclinux_slave (Slot B)
     "partition@6fc0000",  # bootflag (single 128 KiB eraseblock)
+    "partition@7000000",  # bmt_pool (16 MiB vendor BMT/BBT read-only for R8 inspection)
 )
 
 
@@ -131,7 +132,7 @@ def verify_fit_common(fit_bytes: bytes, is_initramfs: bool) -> tuple[bytes, byte
             m = re.search(rf"{part}\s*\{{[^}}]+\}}", dts)
             assert m and "read-only;" in m.group(0), f"{part} is NOT read-only!"
         if is_initramfs:
-            print("[PASS] Embedded DTB (RAM-boot): ALL 9 SPI-NAND partitions strictly read-only!")
+            print("[PASS] Embedded DTB (R7/R8 RAM-boot): ALL 10 SPI-NAND partitions (incl. bmt_pool) strictly read-only!")
         else:
             print("[PASS] Embedded DTB (Sysupgrade): 7 stock parts read-only, bootflag=128 KiB (0x20000), BoB@140477")
     except FileNotFoundError:

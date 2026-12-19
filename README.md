@@ -4,8 +4,9 @@ Dự án xây dựng bản **OpenWrt (Linux 6.18.54)** hoàn chỉnh cho GPON ON
 
 - **Giữ nguyên 100% U-Boot gốc (`mtd0`), `romfile` (`mtd1`), toàn bộ dữ liệu hiệu chuẩn quang/Wi-Fi (`reservearea`) và Firmware gốc VNPT tại Slot A (`tclinux`) ở chế độ `read-only`**.
 - **Chỉ cài OpenWrt vào Slot B (`tclinux_slave`, 30 MiB)** với định dạng **`HDR2` + FIT chuẩn U-Boot gốc** (`fdt@1`, `kernel@1`, `filesystem@1`, `conf@1`) — không cần thay đổi bootloader.
-- Hỗ trợ chuyển qua lại giữa **OpenWrt ↔ Firmware gốc VNPT** bằng 1 lệnh (`/sbin/gw040ns-bootflag`, chỉ thao tác trên **1 eraseblock 128 KiB cô lập `0x06fc0000`**).
-- Cung cấp riêng ảnh **RAM-boot an toàn (`initramfs-kernel.bin`)** dùng nén XZ (`< 21.97 MiB` sau giải nén, **không chồng lấn `loadaddr=0x81800000`**) và **khóa `read-only` 100% toàn bộ 9 phân vùng SPI-NAND**.
+- Hỗ trợ chuyển qua lại giữa **OpenWrt ↔ Firmware gốc VNPT** bằng 1 lệnh (`/sbin/gw040ns-bootflag`, đọc-sửa-ghi trọn **1 eraseblock 128 KiB cô lập `0x06fc0000`** + đối chiếu toàn block bằng `cmp`).
+- Cung cấp riêng ảnh **RAM-boot chẩn đoán R7/R8 (`initramfs-kernel.bin`)** dùng nén XZ (`< 21.97 MiB` sau giải nén, **không chồng lấn `loadaddr=0x81800000`**), **khóa `read-only` 100% cả 10 phân vùng SPI-NAND (gồm cả `bmt_pool` để `/sbin/gw040ns-bmt-inspect` kiểm tra BMT/BBT)** và **tắt tự nạp GPON/Wi-Fi khi khởi động** để test thủ công từng bước.
+- Lưu ý về **EasyMesh (`prplMesh 6.2.0`)**: tích hợp đầy đủ trong **`squashfs-sysupgrade.bin`** (chỉ lược khỏi bản `initramfs` chẩn đoán để giữ dung lượng RAM dưới `21.97 MiB`).
 
 > [!WARNING]
 > **Lưu ý quan trọng trước khi flash**:

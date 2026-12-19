@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
 # Clean 2-pass build for VNPT iGate GW040-NS:
-#   Pass 1: Full squashfs-sysupgrade.bin (HDR2 + stock-compatible FIT + SquashFS + fwtool)
-#           kernel@1 decomp ~12.55 MiB (< 21.97 MiB limit at loadaddr=0x81800000)
-#   Pass 2: Safe Minimal XZ RAM-boot initramfs-kernel.bin
-#           decompressed Image < 21.97 MiB (0 RAM overlap at 0x81800000) + ALL 9 MTD parts read-only
+#   Pass 1: Full R1-R6 squashfs-sysupgrade.bin
+#           (HDR2 + stock-compatible FIT + SquashFS + fwtool; prplMesh 6.2.0 included;
+#            kernel@1 decomp ~12.55 MiB < 21.97 MiB limit at loadaddr=0x81800000)
+#   Pass 2: Safe R7/R8 Diagnostic RAM-boot initramfs-kernel.bin
+#           (XZ cpio < 21.97 MiB decomp, ALL 10 SPI-NAND partitions incl. bmt_pool read-only,
+#            GPON/optical & Wi-Fi drivers NOT auto-loaded on boot — manual modprobe for R9/R10)
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 OWRT_DIR="${1:-$REPO_DIR/openwrt}"
 OUT_DIR="${2:-$REPO_DIR/releases/gw040-ns}"
 IMG_DIR="$OWRT_DIR/bin/targets/airoha/en7523"
+ROOT_DIR="$OWRT_DIR/build_dir/target-arm_cortex-a7_musl_eabi/root-airoha"
 
 mkdir -p "$OUT_DIR"
 cd "$OWRT_DIR"
 
-echo "=== Pass 1: Building full sysupgrade image (no embedded initramfs) ==="
+echo "=== Pass 1: Building full R1-R6 sysupgrade image ==="
 cp "$REPO_DIR/configs/gw040ns-full.config" .config
 make defconfig >/dev/null
 make -j"$(nproc)"
@@ -22,10 +25,19 @@ make -j"$(nproc)"
 cp -f "$IMG_DIR/openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin" "$OUT_DIR/"
 cp -f "$IMG_DIR/openwrt-airoha-en7523-vnpt_gw040-ns.manifest" "$OUT_DIR/"
 
-echo "=== Pass 2: Building safe minimal XZ RAM-boot initramfs (all MTD read-only) ==="
+echo "=== Pass 2: Building R7/R8 safe diagnostic RAM-boot initramfs ==="
 cp "$REPO_DIR/configs/gw040ns-ramboot.config" .config
 make defconfig >/dev/null
-make -j"$(nproc)"
+make target/compile package/compile package/install -j"$(nproc)"
+
+# Disable GPON/optical & Wi-Fi autoload in R7 RAM-boot image (keep .ko in /lib/modules for manual modprobe)
+mkdir -p "$ROOT_DIR/etc/modules-manual.d"
+for m in airoha-xpon airoha-lddla phy-airoha-xpon optical-frontend xpon xpon-oam xpon-omci mt7915e; do
+	[ -f "$ROOT_DIR/etc/modules.d/$m" ] && mv "$ROOT_DIR/etc/modules.d/$m" "$ROOT_DIR/etc/modules-manual.d/$m"
+done
+rm -f "$ROOT_DIR/etc/rc.d/"*omci*
+
+make target/linux/install -j"$(nproc)"
 cp -f "$IMG_DIR/openwrt-airoha-en7523-vnpt_gw040-ns-initramfs-kernel.bin" "$OUT_DIR/"
 
 # Restore full .config cleanly

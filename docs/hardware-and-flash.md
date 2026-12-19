@@ -14,8 +14,15 @@ Flash SPI-NAND 128 MiB (`erasesize = 0x20000` = 128 KiB, page 2048 B). Vùng 16 
 | `userdata` | `0x03dc0000` | 10 MiB (`0xa00000`) | `read-only` | Dữ liệu ứng dụng FW gốc |
 | `safedata` | `0x047c0000` | 10 MiB (`0xa00000`) | `read-only` | Vùng SafeGate FW gốc |
 | `reservearea` | `0x06dc0000` | 2.00 MiB (`0x200000`) | `read-only` | **Vùng hiệu chuẩn nhà máy (MT7916 EEPROM + EN7571 BoB + backup romfile)** |
-| `bootflag` | `0x06fc0000` | **128 KiB (`0x20000`)** | **Read/Write** *(read-only ở ảnh RAM-boot)* | **Đúng 1 eraseblock cô lập** — chỉ chứa 1 byte `bootflag` (`'0'`/`'1'`) tại `+0x0`; 128 KiB kế tiếp (`0x06fe0000..0x07000000`) không map |
-| *(BMT Pool)* | `0x07000000` | 16 MiB (`0x1000000`) | *(Không map)* | Vùng quản lý bad block của SoC Airoha |
+| `bootflag` | `0x06fc0000` | **128 KiB (`0x20000`)** | **Read/Write** *(read-only ở ảnh RAM-boot)* | **Đúng 1 eraseblock cô lập** — chỉ chứa 1 byte `bootflag` (`'0'`/`'1'`) tại `+0x0`; `gw040ns-bootflag` đọc-sửa-ghi trọn 128 KiB + `cmp` toàn block |
+| `bmt_pool` *(chỉ map ở ảnh RAM-boot R7/R8)* | `0x07000000` | 16 MiB (`0x1000000`) | **`read-only`** *(không map ở bản sysupgrade)* | Vùng **EcoNet BMT/BBT** (`"BMT"` + `"RAWB"`) chỉ mở đọc trên ảnh R7/R8 để `/sbin/gw040ns-bmt-inspect` kiểm tra trước khi cài Flash |
+
+### Lưu ý P0 — Quản lý Bad Block NAND (EcoNet BMT / BBT)
+
+Bootloader gốc sử dụng **EcoNet BMT v1 (`"BMT"`) + BBT (`"RAWB"`)** nằm trong 16 MiB cuối (`0x07000000..0x08000000`).
+- **Tuyệt đối không bật `mediatek,bmt-v2`**: định dạng v2 không tương thích BMT v1 của EcoNet và sẽ ghi đè bảng ánh xạ.
+- **Không bật mù quáng `airoha_bmt.c` gốc**: hàm `init()` trong `airoha_bmt.c` upstream tự gọi `reconstruct_from_oob()` (xóa và ghi đè BMT/BBT lên NAND) nếu parse không khớp.
+- **Quy trình đúng (R7 → R8)**: Boot RAM bằng ảnh `initramfs-kernel.bin` (100% `read-only`), chạy `/sbin/gw040ns-bmt-inspect` để đọc trực tiếp bảng `"BMT"`/`"RAWB"` thực tế trên chip NAND của máy bạn (kiểm tra số entry remap = `0` hay `> 0`) trước khi quyết định ghi vĩnh viễn vào Flash.
 
 > **Tại sao tách `bootflag` (`0x06fc0000`, 128 KiB) ra khỏi `reservearea` (`0x06dc0000`)?**
 > Qua phân tích `mtd11.bin` thực tế, vùng `0x200000..0x240000` chỉ chứa duy nhất 1 byte `0x30`/`0x31` tại `+0x200000`, phần còn lại là `0xFF`, và 128 KiB ngay trước nó (`0x1e0000..0x200000`) cũng trống hoàn toàn (`0xFF`). Thu gọn đúng 1 eraseblock 128 KiB (`0x06fc0000..0x06fe0000`) cho phép OpenWrt chuyển slot bằng `/sbin/gw040ns-bootflag` trong phạm vi nhỏ nhất có thể, đồng thời khóa **100% dữ liệu hiệu chuẩn Wi-Fi/quang ở trạng thái `read-only` tuyệt đối**. Trong ảnh thử nghiệm RAM (`initramfs-kernel.bin`), **cả `tclinux_slave` lẫn `bootflag` đều bị khóa `read-only`**.

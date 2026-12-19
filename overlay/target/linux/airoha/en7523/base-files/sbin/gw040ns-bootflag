@@ -1,8 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 # Safe A/B bootflag switcher for VNPT iGate GW040-NS.
-# Operates ONLY on the isolated 256 KiB "bootflag" partition (0x06fc0000),
-# never touching read-only "reservearea" (MT7916 EEPROM / EN7571 BoB cal).
+# Operates ONLY on the isolated single 128 KiB "bootflag" eraseblock (0x06fc0000),
+# using full 128 KiB read-modify-write + byte-for-byte cmp verification so no
+# other byte in the eraseblock can ever be lost, and never touches read-only
+# "reservearea" (MT7916 EEPROM / EN7571 BoB calibration).
 
 set -eu
 
@@ -12,6 +14,11 @@ if [ -z "$PART" ]; then
 	exit 1
 fi
 DEV="/dev/$PART"
+BLK_SIZE=131072
+TMP_ORIG="/tmp/gw040ns_bf_orig.bin"
+TMP_MOD="/tmp/gw040ns_bf_mod.bin"
+TMP_CHK="/tmp/gw040ns_bf_chk.bin"
+trap 'rm -f "$TMP_ORIG" "$TMP_MOD" "$TMP_CHK"' EXIT
 
 read_flag() {
 	dd if="$DEV" bs=1 count=1 2>/dev/null | hexdump -v -e '1/1 "%02x"'
@@ -20,22 +27,48 @@ read_flag() {
 write_flag() {
 	local val="$1"
 	local hex="$2"
-	local tmp="/tmp/gw040ns_bootflag.bin"
 
-	# Build a single 2048-byte SPI-NAND page: <ascii flag> + 0xff padding
-	printf "%s" "$val" > "$tmp"
-	tr '\000' '\377' < /dev/zero | dd bs=1 count=2047 >> "$tmp" 2>/dev/null
+	# Verify partition size is at least 128 KiB
+	local part_hex part_bytes
+	part_hex=$(awk -F: '$2 ~ /"bootflag"/ {print $2}' /proc/mtd | awk '{print $1}')
+	part_bytes=$((0x$part_hex))
+	if [ "$part_bytes" -lt "$BLK_SIZE" ]; then
+		echo "ERROR: bootflag partition smaller than 128 KiB ($part_bytes B)" >&2
+		exit 1
+	fi
 
-	mtd write "$tmp" bootflag
-	rm -f "$tmp"
+	# 1. Read the ENTIRE 128 KiB eraseblock
+	dd if="$DEV" of="$TMP_ORIG" bs="$BLK_SIZE" count=1 2>/dev/null
+	if [ "$(wc -c < "$TMP_ORIG")" -ne "$BLK_SIZE" ]; then
+		echo "ERROR: short read from $DEV (expected $BLK_SIZE B)" >&2
+		exit 1
+	fi
+
+	# 2. Patch ONLY byte 0 while preserving bytes 1..131071 intact
+	printf "%s" "$val" > "$TMP_MOD"
+	dd if="$TMP_ORIG" bs=1 skip=1 count=$((BLK_SIZE - 1)) >> "$TMP_MOD" 2>/dev/null
+	if [ "$(wc -c < "$TMP_MOD")" -ne "$BLK_SIZE" ]; then
+		echo "ERROR: patched buffer size mismatch" >&2
+		exit 1
+	fi
+
+	# 3. Write full 128 KiB eraseblock back to 'bootflag'
+	mtd write "$TMP_MOD" bootflag
+
+	# 4. Read back entire 128 KiB eraseblock and compare byte-for-byte
+	dd if="$DEV" of="$TMP_CHK" bs="$BLK_SIZE" count=1 2>/dev/null
+	if ! cmp -s "$TMP_MOD" "$TMP_CHK"; then
+		echo "ERROR: full 128 KiB eraseblock verify FAILED on $DEV!" >&2
+		exit 1
+	fi
 
 	local got
 	got=$(read_flag)
 	if [ "$got" != "$hex" ]; then
-		echo "ERROR: verify failed (expected 0x$hex, read 0x$got)" >&2
+		echo "ERROR: byte-0 verify failed (expected 0x$hex, read 0x$got)" >&2
 		exit 1
 	fi
-	echo "OK: bootflag set to '$val' (0x$got) on $DEV. Run 'reboot' to switch slot."
+	echo "OK: bootflag set to '$val' (0x$got) on $DEV (full 128 KiB RMW + cmp verified). Run 'reboot' to switch slot."
 }
 
 case "${1:-status}" in
