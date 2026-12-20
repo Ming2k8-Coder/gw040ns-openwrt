@@ -59,15 +59,24 @@ Bootloader gốc sử dụng **EcoNet BMT v1 (`"BMT"`) + BBT (`"RAWB"`) hai tầ
 | **Nút Reset** | `0` | `ACTIVE_LOW` | Nhấn giữ để reset cấu hình OpenWrt |
 | **Nút WPS** | `11` | `ACTIVE_LOW` | — |
 | **Nút Wi-Fi** | `26` | `ACTIVE_LOW` | — |
-| **LED Wi-Fi 2.4G/5G** | *(MT7916 nội bộ)* | `led-active-low` | Điều khiển trực tiếp bởi chip MT7916 qua PCIe |
+| **LED Wi-Fi 2.4G/5G** | *(MT7916 nội bộ)* | `led-active-low` | Điều khiển trực tiếp bởi chip MT7916 qua PCIe (`mt76-phy0`, `mt76-phy1`) |
 
-## 4. Bản đồ Switch MT7530 (DSA)
+### Trạng thái hiển thị LED trong OpenWrt (`v1.2.0` — `gw040ns-gpon-guard`)
+
+| LED | Trạng thái bình thường | Đang kết nối / Khởi động | Cảnh báo / Safe Mode |
+|---|---|---|---|
+| **Power** (`green:power`) | Sáng tĩnh | Sáng tĩnh | Nhấp nháy chậm (`500ms/500ms`): GPON Safe Mode hoặc `ramoverlay` |
+| **PON** (`green:pon`) | Sáng tĩnh (`O5` + `OMCI operational`) | Nhấp nháy (`250ms/250ms`): O3/O4 hoặc O5 chờ OMCI | Tắt (O1/O2/O7) |
+| **LOS** (`red:los`) | Tắt | Tắt | Sáng tĩnh: LOS (`rx < 1000 nW`); Nhấp nháy nhanh (`150ms/150ms`): `tx_fault=1` hoặc Safe Mode |
+| **Internet** (`green:wan-online`) | Sáng tĩnh (`pppoe-wan` có IPv4/IPv6 global) | Tắt | Tắt |
+
+## 4. Bản đồ Switch MT7530 (DSA) & Cổng WAN Quang
 
 | Cổng vật lý | Giao diện Linux | Ghi chú |
 |---|---|---|
-| LAN 1 | `lan1` | Có thể chuyển sang WAN2 bằng `/sbin/gw040ns-wanport wan` |
-| LAN 2 | `lan2` | Mặc định nằm trong `br-lan` |
-| LAN 3 | `lan3` | Mặc định nằm trong `br-lan` |
-| LAN 4 | `lan4` | Mặc định nằm trong `br-lan` |
-| CPU port | `eth0` | Kết nối nội bộ GDM1 → MT7530 |
-| PON WAN | `pon0` / `xpon0` | Giao diện quang nội bộ EN7523 |
+| LAN 1 | `lan1` | Cổng duy nhất lắng nghe **OpenWrt Failsafe**; có thể chuyển sang WAN2 bằng `/sbin/gw040ns-wanport wan` |
+| LAN 2 | `lan2` | Mặc định trong `br-lan` (chuyển mạch phần cứng MT7530 DSA) |
+| LAN 3 | `lan3` | Mặc định trong `br-lan` (chuyển mạch phần cứng MT7530 DSA) |
+| LAN 4 | `lan4` | Mặc định trong `br-lan` (chuyển mạch phần cứng MT7530 DSA) |
+| CPU port (LAN) | `eth0` | Kết nối nội bộ GDM1 → MT7530 |
+| PON WAN | `eth1` (VD: `eth1.226`) | Giao diện Ethernet GDM2 do `airoha-xpon` quản lý (QDMA1 + OMCI Class 171 VLAN) |

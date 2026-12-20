@@ -64,5 +64,19 @@ Do đó từ **`v1.0.3-gw040ns`**:
    - Mọi thao tác GPIO trong `uboot.bin` chỉ điều khiển LED xuất ra; nút Reset/WPS không bao giờ được đọc ở U-Boot.
    - `Uip` không có máy chủ HTTP/HTML; chỉ mở Ethernet `192.168.1.1` chờ TFTP `tclinux.bin`/`tcboot.bin` (`0x81e1ca80`, ghi trực tiếp NAND) và gói multicast `TCBulkFW` (`0x81e1c060`, ghi trực tiếp NAND).
    - Hàm `serial_tstc()` (`0x81e008a8`) trong vòng đếm ngược `bootdelay=3` **KHÔNG kiểm tra cờ TFTP (`0x81ed45c8`)** — nó chỉ dừng đếm ngược trên phím UART hoặc cờ `MultiUpgrade` (`0x81fd4614`). Do đó gửi `tftp put tclinux.bin` đơn lẻ trong 3 giây có nguy cơ bị `disable_interrupts()` (`0x81e0d388`) ngắt ngang giữa chừng. **Không gửi gói `TCBulkFW` thử nghiệm trên modem chính** vì nhánh này ghi trực tiếp Flash.
-3. **Phương án phục hồi chắc chắn nhất**:
+3. **Phương án phục hồi chắc chắn nhất ở tầng bootloader**:
    - Dùng **USB-to-TTL 3.3V (UART)** để có shell U-Boot đầy đủ (`tftpboot` / `bootflag swap` / boot RAM `initramfs`), hoặc thử nghiệm trên một modem GW040-NS dự phòng trước khi thao tác trên đường truyền Internet chính.
+
+---
+
+## 5. Cứu hộ ở Tầng OpenWrt (Khi Kernel Đã Chạy)
+
+Khác với tầng U-Boot (không đọc nút bấm), khi kernel OpenWrt tại Slot B đã khởi động được tới `preinit`, hai lớp bảo vệ sau đã được tích hợp và xác minh trên phần cứng thật:
+
+1. **OpenWrt Failsafe trên cổng LAN 1**:
+   - Kết nối dây mạng vào **cổng LAN 1** (đặt IP tĩnh `192.168.1.2/24`), nhấn nhả nút **Reset** (GPIO 0) khi đèn LED nhấp nháy trong giai đoạn `preinit`, sau đó `ssh root@192.168.1.1`.
+   - Từ shell Failsafe có thể chạy `mount_root` để sửa `/etc/config/*`, chạy `firstboot -y && reboot` nếu JFFS2 hỏng, hoặc chạy `gw040ns-bootflag stock && reboot` để quay về Firmware gốc VNPT tại Slot A.
+2. **Bảo vệ không xóa cấu hình khi lỗi JFFS2 (`/lib/preinit/81_gw040ns_overlay_guard`)**:
+   - Nếu `rootfs_data` (`mtd6`, raw SPI-NAND JFFS2) gặp lỗi I/O sau mất điện đột ngột, OpenWrt **không tự động format/xóa `/overlay`**.
+   - Hệ thống tự chuyển sang `ramoverlay` tạm (tạo cờ `/tmp/.gw040ns-overlay-fallback`), giữ nguyên `mtd6` không bị ghi đè, đưa `gw040ns-gpon-guard` vào GPON Safe Mode và vẫn mở LAN `192.168.1.1` / DHCP / SSH / LuCI để người dùng cứu hộ an toàn.
+   - Hướng dẫn thao tác từng bước xem tại [installation-and-rollback.md](installation-and-rollback.md#6-cứu-hộ-openwrt-failsafe-cổng-lan-1--bảo-vệ-overlay).
