@@ -1,5 +1,7 @@
 # OpenWrt cho VNPT iGate GW040-NS (V1 — Airoha/EcoNet EN7523)
 
+**Ngôn ngữ:** **Tiếng Việt** | [English](README.en.md)
+
 [![Latest Release](https://img.shields.io/github/v/release/gianguyen14/gw040ns-openwrt?label=Latest%20Stable)](https://github.com/gianguyen14/gw040ns-openwrt/releases/latest)
 [![Kernel](https://img.shields.io/badge/Linux-6.18.54-blue)](https://github.com/gianguyen14/gw040ns-openwrt)
 [![Platform](https://img.shields.io/badge/SoC-Airoha%20EN7523-informational)](docs/hardware-and-flash.md)

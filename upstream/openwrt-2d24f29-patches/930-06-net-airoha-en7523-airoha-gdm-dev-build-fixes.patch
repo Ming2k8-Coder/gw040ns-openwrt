@@ -1,0 +1,50 @@
+Subject: [PATCH] net: airoha: en7523: fix airoha_gdm_dev rebase build issues
+
+Fix four compile errors when rebasing EN7523 airoha_eth onto upstream
+OpenWrt airoha_gdm_dev (Linux 6.18.68):
+- Size txq_lock[] with constant AIROHA_NUM_TX_RING + AIROHA_NUM_QOS_CHANNELS
+- Iterate qdma->eth->soc->tx_ring in airoha_qdma_tx_cleanup()
+- Iterate AIROHA_NUM_NETDEV_TX_RINGS(eth->soc) in airoha_alloc_gdm_device()
+- Declare local chn in airoha_dev_xmit() and drop unused error_netdev_free label
+
+Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 14:21:12.438786233 +0700
++++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 14:21:12.437822349 +0700
+@@ -2807,7 +2807,7 @@
+ 	struct airoha_queue *q;
+ 	LIST_HEAD(tx_list);
+ 	dma_addr_t addr;
+-	int i = 0, qid;
++	int i = 0, qid, chn;
+ 	u16 index;
+ 	u8 fport;
+ 
+@@ -4171,7 +4171,7 @@
+ 	netdev->dev.of_node = of_node_get(np);
+ 	dev = netdev_priv(netdev);
+ 	u64_stats_init(&dev->stats.syncp);
+-	for (i = 0; i < ARRAY_SIZE(dev->txq_lock); i++)
++	for (i = 0; i < AIROHA_NUM_NETDEV_TX_RINGS(eth->soc); i++)
+ 		spin_lock_init(&dev->txq_lock[i]);
+ 	dev->port = port;
+ 	dev->eth = eth;
+@@ -4425,7 +4425,6 @@
+ 		airoha_metadata_dst_free(port);
+ 	}
+ 	airoha_hw_cleanup(eth);
+-error_netdev_free:
+ 	free_netdev(eth->napi_dev);
+ 	platform_set_drvdata(pdev, NULL);
+ 
+--- a/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-20 14:21:12.438222781 +0700
++++ b/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-20 14:04:46.917918115 +0700
+@@ -628,7 +628,7 @@
+ 	/* Serialize netdev_tx_completed_queue() calls per TX queue during
+ 	 * QDMA migration.
+ 	 */
+-	spinlock_t txq_lock[AIROHA_NUM_NETDEV_TX_RINGS];
++	spinlock_t txq_lock[AIROHA_NUM_TX_RING + AIROHA_NUM_QOS_CHANNELS];
+ 
+ 	struct phylink *phylink;
+ 	struct phylink_config phylink_config;

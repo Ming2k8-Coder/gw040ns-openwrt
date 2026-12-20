@@ -1,0 +1,21 @@
+Subject: [PATCH] i2c: mt7621: add compatible for Airoha EN7523 SoC
+
+The Airoha/EcoNet EN7523 SIF I2C controller shares the same register
+layout and lack of SCL stretch as Airoha AN7581 (i2c_an7581_data).
+Add the "airoha,en7523-i2c" OF match entry.
+
+Based on prior EN7523 I2C enablement by Matheus Sampaio Queiroga
+<srherobrine20@gmail.com> (Sirherobrine23/airoha_kernel e42eada9caac).
+
+Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
+---
+--- a/drivers/i2c/busses/i2c-mt7621.c	2026-12-20 12:59:15.511077292 +0700
++++ b/drivers/i2c/busses/i2c-mt7621.c	2026-12-20 12:59:15.511144035 +0700
+@@ -293,6 +293,7 @@
+ 
+ static const struct of_device_id i2c_mtk_dt_ids[] = {
+ 	{ .compatible = "mediatek,mt7621-i2c", .data = &i2c_mt7621_data },
++	{ .compatible = "airoha,en7523-i2c", .data = &i2c_an7581_data },
+ 	{ .compatible = "airoha,an7581-i2c", .data = &i2c_an7581_data },
+ 	{ .compatible = "airoha,an7589-i2c", .data = &i2c_an7589_data },
+ 	{ /* sentinel */ }

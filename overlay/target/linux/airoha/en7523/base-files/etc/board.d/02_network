@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 #
 # Default network configuration for the Econet vG vGP-42X6V1 (airoha, en7523).
 #

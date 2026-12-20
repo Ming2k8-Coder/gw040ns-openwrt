@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 define Target/Description
 	Build firmware images for Airoha EN7523 ARM based boards.
 endef

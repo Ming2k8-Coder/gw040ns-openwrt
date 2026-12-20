@@ -1,0 +1,2 @@
+# Ordered kernel patch for Series 02 (baseline: openwrt@9b95be9, Linux 6.18.54)
+110-PCI-quirk-airoha-EN7523-root-complex.patch

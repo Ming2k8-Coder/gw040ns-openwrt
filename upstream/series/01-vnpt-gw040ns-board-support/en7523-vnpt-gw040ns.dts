@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/*
+ * Device Tree for VNPT iGate GW040-NS (V1)
+ * SoC: Airoha/EcoNet EN7523 (Dual Cortex-A53 in ARMv7, 512 MiB DDR3,
+ * 128 MiB SPI-NAND dual-slot A/B, integrated MT7530 4x GbE DSA switch,
+ * MediaTek MT7916 AX3000 DBDC Wi-Fi 6).
+ *
+ * Board-specific declarations only; SoC peripherals reside in en7523.dtsi.
+ */
+/dts-v1/;
+
+/* Bootloader installs ATF / PSCI in the first 2 MiB of DRAM */
+/memreserve/ 0x80000000 0x200000;
+
+#include "en7523.dtsi"
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+
+/ {
+	model = "VNPT iGate GW040-NS";
+	compatible = "vnpt,gw040-ns", "airoha,en7523";
+
+	aliases {
+		serial0 = &uart1;
+		led-boot = &led_power;
+		led-failsafe = &led_los;
+		led-running = &led_power;
+		led-upgrade = &led_power;
+	};
+
+	chosen {
+		bootargs = "console=ttyS0,115200n8";
+		stdout-path = "serial0:115200n8";
+		linux,usable-memory-range = <0x80200000 0x1fe00000>;
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x80000000 0x20000000>; /* 512 MiB DDR3 */
+	};
+
+	thermal-zones {
+		cpu-thermal {
+			polling-delay-passive = <1000>;
+			polling-delay = <2000>;
+			thermal-sensors = <&thermal>;
+
+			trips {
+				cpu_hot: cpu-hot {
+					temperature = <95000>;
+					hysteresis = <5000>;
+					type = "hot";
+				};
+			};
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led_power: led-power {
+			function = LED_FUNCTION_POWER;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&en7523_pinctrl 27 GPIO_ACTIVE_LOW>;
+			default-state = "on";
+		};
+
+		led_internet: led-internet {
+			function = LED_FUNCTION_WAN_ONLINE;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&en7523_pinctrl 1 GPIO_ACTIVE_LOW>;
+		};
+
+		led_los: led-los {
+			function = "los";
+			color = <LED_COLOR_ID_RED>;
+			gpios = <&en7523_pinctrl 6 GPIO_ACTIVE_LOW>;
+		};
+
+		led_pon: led-pon {
+			function = "pon";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&en7523_pinctrl 10 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <20>;
+
+		key-reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&en7523_pinctrl 0 GPIO_ACTIVE_LOW>;
+		};
+
+		key-wps {
+			label = "wps";
+			linux,code = <KEY_WPS_BUTTON>;
+			gpios = <&en7523_pinctrl 11 GPIO_ACTIVE_LOW>;
+		};
+
+		key-wifi {
+			label = "wifi";
+			linux,code = <KEY_RFKILL>;
+			gpios = <&en7523_pinctrl 26 GPIO_ACTIVE_LOW>;
+		};
+	};
+};
+
+/* QDMA DMA ring buffers in 512 MiB DRAM after NPU reserved regions */
+&{/reserved-memory} {
+	qdma0_buf: qdma0-buf@87000000 {
+		no-map;
+		reg = <0x87000000 0x02000000>;
+	};
+
+	qdma1_buf: qdma1-buf@89000000 {
+		no-map;
+		reg = <0x89000000 0x01000000>;
+	};
+};
+
+&eth {
+	memory-region = <&qdma0_buf>, <&qdma1_buf>;
+	memory-region-names = "qdma0-buf", "qdma1-buf";
+	status = "okay";
+};
+
+&gdm1 {
+	status = "okay";
+};
+
+&switch {
+	status = "okay";
+};
+
+&thermal {
+	status = "okay";
+};
+
+&i2c0 {
+	status = "okay";
+};
+
+/* Wi-Fi 6 MT7916 DBDC: HIF2 (14c3:790a) on pcie0, Primary (14c3:7906) on pcie1 */
+&pcie0 {
+	status = "okay";
+};
+
+&pcie1 {
+	status = "okay";
+
+	pci@1,0 {
+		reg = <0x00000800 0 0 0 0>;
+		device_type = "pci";
+		#address-cells = <3>;
+		#size-cells = <2>;
+
+		wifi@0,0 {
+			reg = <0x00010000 0 0 0 0>;
+			nvmem-cells = <&eeprom_factory_4c000>;
+			nvmem-cell-names = "eeprom";
+
+			led {
+				led-active-low;
+			};
+		};
+	};
+};
+
+/*
+ * 128 MiB SPI-NAND dual-slot A/B partition table.
+ * All 7 vendor partitions remain strictly read-only; OpenWrt installs and
+ * upgrades solely in Slot B (tclinux_slave, 30 MiB) via mtdsplit_fit.
+ */
+&nand {
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 {
+			label = "bootloader";
+			reg = <0x00000000 0x00080000>;
+			read-only;
+		};
+
+		partition@80000 {
+			label = "romfile";
+			reg = <0x00080000 0x00040000>;
+			read-only;
+		};
+
+		partition@c0000 {
+			label = "tclinux";
+			reg = <0x000c0000 0x01e00000>;
+			read-only;
+		};
+
+		tclinux_slave: partition@1ec0000 {
+			label = "tclinux_slave";
+			reg = <0x01ec0000 0x01e00000>;
+			compatible = "denx,fit";
+			openwrt,fit-offset = <0x100>;
+		};
+
+		partition@3cc0000 {
+			label = "config";
+			reg = <0x03cc0000 0x00100000>;
+			read-only;
+		};
+
+		partition@3dc0000 {
+			label = "userdata";
+			reg = <0x03dc0000 0x00a00000>;
+			read-only;
+		};
+
+		partition@47c0000 {
+			label = "safedata";
+			reg = <0x047c0000 0x00a00000>;
+			read-only;
+		};
+
+		reservearea: partition@6dc0000 {
+			label = "reservearea";
+			reg = <0x06dc0000 0x00200000>;
+			read-only;
+
+			compatible = "nvmem-cells", "fixed-layout";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			eeprom_factory_4c000: eeprom@4c000 {
+				reg = <0x04c000 0x1000>;
+			};
+
+			en7571_bob: bob@140477 {
+				reg = <0x140477 0x200>;
+			};
+		};
+
+		bootflag: partition@6fc0000 {
+			label = "bootflag";
+			reg = <0x06fc0000 0x00020000>;
+		};
+	};
+};

@@ -1,0 +1,69 @@
+From: Benjamin Larsson <banan@ludd.ltu.se>
+Subject: [PATCH] net: airoha: allocate GDM ports before QDMA hardware init
+
+Allocate GDM ports before bringing up the QDMA hardware so that an
+-EPROBE_DEFER from a late NVMEM MAC provider unwinds cleanly before any
+RX DMA ring or page pool is started.
+
+Origin: Sirherobrine23/airoha_kernel, rebased onto upstream OpenWrt
+airoha_gdm_dev (Linux 6.18.68).
+
+Signed-off-by: Benjamin Larsson <banan@ludd.ltu.se>
+Signed-off-by: Matheus Sampaio Queiroga <srherobrine20@gmail.com>
+Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 12:56:38.363305542 +0700
++++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 13:00:28.107514283 +0700
+@@ -4172,17 +4172,9 @@
+ 	strscpy(eth->napi_dev->name, "qdma_eth", sizeof(eth->napi_dev->name));
+ 	platform_set_drvdata(pdev, eth);
+ 
+-	err = airoha_hw_init(pdev, eth);
+-	if (err)
+-		goto error_netdev_free;
+-
+-	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++) {
+-		airoha_qdma_start_napi(&eth->qdma[i]);
+-		airoha_qdma_set(&eth->qdma[i], REG_QDMA_GLOBAL_CFG,
+-				GLOBAL_CFG_TX_DMA_EN_MASK |
+-				GLOBAL_CFG_RX_DMA_EN_MASK);
+-	}
+-
++	/* Allocate GDM ports before QDMA hardware init so nvmem MAC
++	 * -EPROBE_DEFER unwinds cleanly before any RX DMA ring is armed.
++	 */
+ 	for_each_child_of_node(pdev->dev.of_node, np) {
+ 		if (!of_device_is_compatible(np, "airoha,eth-mac"))
+ 			continue;
+@@ -4193,10 +4185,21 @@
+ 		err = airoha_alloc_gdm_port(eth, np);
+ 		if (err) {
+ 			of_node_put(np);
+-			goto error_napi_stop;
++			goto error_ports_free;
+ 		}
+ 	}
+ 
++	err = airoha_hw_init(pdev, eth);
++	if (err)
++		goto error_ports_free;
++
++	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++) {
++		airoha_qdma_start_napi(&eth->qdma[i]);
++		airoha_qdma_set(&eth->qdma[i], REG_QDMA_GLOBAL_CFG,
++				GLOBAL_CFG_TX_DMA_EN_MASK |
++				GLOBAL_CFG_RX_DMA_EN_MASK);
++	}
++
+ 	err = airoha_register_gdm_devices(eth);
+ 	if (err)
+ 		goto error_napi_stop;
+@@ -4208,7 +4211,7 @@
+ 		airoha_qdma_stop_napi(&eth->qdma[i]);
+ 		airoha_qdma_tx_cleanup(&eth->qdma[i]);
+ 	}
+-
++error_ports_free:
+ 	for (i = 0; i < ARRAY_SIZE(eth->ports); i++) {
+ 		struct airoha_gdm_port *port = eth->ports[i];
+ 		int j;
