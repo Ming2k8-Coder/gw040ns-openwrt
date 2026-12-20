@@ -12,7 +12,6 @@ LED_POWER="/sys/class/leds/green:power"
 LED_PON="/sys/class/leds/green:pon"
 LED_LOS="/sys/class/leds/red:los"
 LED_INET="/sys/class/leds/green:wan-online"
-LED_WIFI="/sys/class/leds/green:wlan"
 
 led_solid() {
 	[ -d "$1" ] || return
@@ -130,13 +129,6 @@ update_leds() {
 		inet_up=1
 	fi
 	led_solid "$LED_INET" "$inet_up"
-
-	# Wi-Fi LED (green): solid when phy0-ap0 or phy1-ap0 is UP
-	if ip link show dev phy1-ap0 2>/dev/null | grep -q 'state UP' || \
-	   ip link show dev phy0-ap0 2>/dev/null | grep -q 'state UP'; then
-		wifi_up=1
-	fi
-	led_solid "$LED_WIFI" "$wifi_up"
 }
 
 activate_gpon_safely
