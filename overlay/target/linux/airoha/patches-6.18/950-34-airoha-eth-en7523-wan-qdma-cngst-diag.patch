@@ -20,7 +20,7 @@ can be audited before modifying congestion thresholds.
  #define SLA_TRTCM_EN_MASK		BIT(31)
 --- a/drivers/net/ethernet/airoha/airoha_eth.c
 +++ b/drivers/net/ethernet/airoha/airoha_eth.c
-@@ -397,6 +397,18 @@ int airoha_eth_set_xpon_tcont_channel(st
+@@ -397,6 +397,18 @@
  			    enable ? EN7523_GPON_DBA_CBS_BYTES : 0,
  			    enable ? EN7523_GPON_DBA_PBS_BYTES : 0,
  			    READ_ONCE(en7523_gpon_trtcm_kb_bucket));
@@ -39,7 +39,7 @@ can be audited before modifying congestion thresholds.
  	}
  
  	return 0;
-@@ -5321,6 +5333,12 @@ static const char airoha_ethtool_stat_st
+@@ -5333,6 +5345,12 @@
  	"xpon_tx_last_gem",
  	"xpon_tx_last_tcont",
  	"xpon_tx_last_queue",
@@ -52,7 +52,7 @@ can be audited before modifying congestion thresholds.
  };
  
  static int airoha_ethtool_get_sset_count(struct net_device *netdev, int sset)
-@@ -5343,6 +5361,7 @@ static void airoha_ethtool_get_ethtool_s
+@@ -5355,6 +5373,7 @@
  					     u64 *data)
  {
  	struct airoha_gdm_dev *dev = netdev_priv(netdev);
@@ -60,7 +60,7 @@ can be audited before modifying congestion thresholds.
  	unsigned int start;
  	u64 hw[7];
  	int i = 0;
-@@ -5387,4 +5406,23 @@ static void airoha_ethtool_get_ethtool_s
+@@ -5399,6 +5418,25 @@
  	data[29] = atomic64_read(&dev->xpon_dp_stats.tx_last_gem);
  	data[30] = atomic64_read(&dev->xpon_dp_stats.tx_last_tcont);
  	data[31] = atomic64_read(&dev->xpon_dp_stats.tx_last_queue);
@@ -84,3 +84,5 @@ can be audited before modifying congestion thresholds.
 +	}
 +	rcu_read_unlock();
  }
+ 
+ static const struct ethtool_ops airoha_ethtool_ops = {

@@ -1,0 +1,93 @@
+'use strict';
+'require view';
+'require fs';
+'require ui';
+'require poll';
+
+var CMD = '/usr/sbin/gw040ns-accel';
+
+function getStatus() {
+	return fs.exec(CMD, [ 'status', '--json' ]).then(function(res) {
+		try { return JSON.parse(res.stdout || '{}'); } catch (e) { return {}; }
+	}).catch(function() { return {}; });
+}
+
+function row(label, value) {
+	return E('tr', { 'class': 'tr' }, [
+		E('td', { 'class': 'td left', 'width': '40%' }, label),
+		E('td', { 'class': 'td left' }, (value != null && value !== '') ? String(value) : '-')
+	]);
+}
+
+function isOn(v) { return v === 'Y' || v === '1' || v === 1 || v === true; }
+
+return view.extend({
+	load: function() { return getStatus(); },
+
+	renderTable: function(st) {
+		var p = st.ppe || {};
+		return E('table', { 'class': 'table', 'id': 'accel-status' }, [
+			row(_('Available (kernel 950-40)'), st.available ? _('yes') : _('no')),
+			row(_('Status'), isOn(st.hw_offload) ? _('ENABLED (experimental)') : _('Disabled - v1.2.0 software datapath')),
+			row(_('Flow kinds mask'), st.offload_mask + '  (1 IPv4 TCP, 2 IPv4 UDP, 4 IPv6 TCP, 8 IPv6 UDP)'),
+			row(_('GPON directions'), st.gpon_dir + '  (1 upstream, 2 downstream)'),
+			row(_('Firewall offload'), 'software=' + st.fw_flow_offloading + ' hardware=' + st.fw_flow_offloading_hw),
+			row(_('PPE initialised'), p.ready),
+			row(_('Active HW flows'), p.bound),
+			row(_('Active GPON upstream HW flows'), p.bound_gpon_upstream),
+			row(_('Software fallback: PCP-dependent VLAN'), p.gpon_pcp_reject),
+			row(_('Software fallback: no GPON service'), p.gpon_lookup_miss),
+			row(_('Software fallback: direction disabled'), p.gpon_dir_reject),
+			row(_('Refused while disabled (replace/commit)'), (p.replace_gated || 0) + ' / ' + (p.commit_gated || 0)),
+			row(_('OMCI revalidation updates / drops'), (p.gpon_revalidate_update || 0) + ' / ' + (p.gpon_revalidate_drop || 0)),
+			row(_('Flush runs / unbound entries'), (p.flush_runs || 0) + ' / ' + (p.flushed_entries || 0))
+		]);
+	},
+
+	runAction: function(action) {
+		return fs.exec(CMD, [ action ]).then(function(res) {
+			ui.showModal(_('Result'), [
+				E('pre', { 'style': 'white-space:pre-wrap' }, (res.stdout || '') + (res.stderr || '')),
+				E('div', { 'class': 'right' }, E('button', {
+					'class': 'btn', 'click': function() { ui.hideModal(); location.reload(); }
+				}, _('Close')))
+			]);
+		}).catch(function(e) { ui.addNotification(null, E('p', e.message), 'error'); });
+	},
+
+	render: function(st) {
+		var self = this;
+
+		poll.add(function() {
+			return getStatus().then(function(s) {
+				var t = document.getElementById('accel-status');
+				if (t) t.parentNode.replaceChild(self.renderTable(s), t);
+			});
+		}, 5);
+
+		return E('div', { 'class': 'cbi-map' }, [
+			E('h2', _('EN7523 Hardware Acceleration')),
+			E('div', { 'class': 'cbi-map-descr' }, _(
+				'Host-programmed PPE flow offload for LAN<->GPON (patch 950-40). ' +
+				'EXPERIMENTAL and disabled by default: it has not been validated on physical hardware. ' +
+				'Disable restores the software path immediately; a reboot with it disabled restores the exact v1.2.0 datapath. ' +
+				'Wi-Fi (NPU/WHNAT) acceleration is not available on EN7523 with mt76.')),
+			E('div', { 'class': 'cbi-section' }, [ this.renderTable(st) ]),
+			E('div', { 'class': 'cbi-page-actions' }, [
+				E('button', { 'class': 'btn cbi-button cbi-button-apply',
+					'click': ui.createHandlerFn(this, function() {
+						if (confirm(_('Enable experimental EN7523 hardware offload?')))
+							return self.runAction('enable');
+					}) }, _('Enable')), ' ',
+				E('button', { 'class': 'btn cbi-button cbi-button-reset',
+					'click': ui.createHandlerFn(this, function() { return self.runAction('disable'); }) }, _('Disable now')), ' ',
+				E('button', { 'class': 'btn cbi-button',
+					'click': ui.createHandlerFn(this, function() { return self.runAction('validate'); }) }, _('Run validation'))
+			])
+		]);
+	},
+
+	handleSaveApply: null,
+	handleSave: null,
+	handleReset: null
+});

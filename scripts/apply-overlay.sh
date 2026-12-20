@@ -28,7 +28,10 @@ chmod +x \
 	"$OWRT_DIR/target/linux/airoha/en7523/base-files/sbin/gw040ns-bootflag" \
 	"$OWRT_DIR/target/linux/airoha/en7523/base-files/sbin/gw040ns-wanport" \
 	"$OWRT_DIR/target/linux/airoha/en7523/base-files/usr/sbin/gw040ns-gpon-guard" \
-	"$OWRT_DIR/target/linux/airoha/en7523/base-files/usr/sbin/gw040ns-validate"
+	"$OWRT_DIR/target/linux/airoha/en7523/base-files/usr/sbin/gw040ns-validate" \
+	"$OWRT_DIR/target/linux/airoha/en7523/base-files/usr/sbin/gw040ns-accel" \
+	"$OWRT_DIR/target/linux/airoha/en7523/base-files/etc/init.d/gw040ns-accel" \
+	"$OWRT_DIR/target/linux/airoha/en7523/base-files/etc/uci-defaults/98_gw040ns_accel"
 
 echo "Installing config: configs/gw040ns-full.config ..."
 cp "$REPO_DIR/configs/gw040ns-full.config" "$OWRT_DIR/.config"

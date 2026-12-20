@@ -1,0 +1,13 @@
+# EN7523 hardware acceleration (v1.3.0, patch 950-40).
+# Disabled by default. Manage with: gw040ns-accel status|enable|disable|validate
+config accel 'main'
+	option enabled '0'
+	# GPON directions offloaded when enabled
+	option gpon_upstream '1'
+	# Opt-in: bound GPON->LAN flows bypass the CPU per-GEM VLAN filter (950-30)
+	option gpon_downstream '0'
+	# Flow kinds (maps to airoha_eth.en7523_offload)
+	option ipv4_tcp '1'
+	option ipv4_udp '1'
+	option ipv6_tcp '0'
+	option ipv6_udp '0'

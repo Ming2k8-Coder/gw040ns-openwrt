@@ -1,0 +1,4 @@
+#!/bin/sh
+# v1.3.0: register the EN7523 acceleration init script (default disabled).
+/etc/init.d/gw040ns-accel enable 2>/dev/null || true
+exit 0

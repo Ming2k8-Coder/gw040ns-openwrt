@@ -11,6 +11,7 @@ Firmware **OpenWrt (Linux 6.18.54)** hoàn chỉnh, tối ưu hiệu năng và k
 > [!IMPORTANT]
 > **Bản phát hành chính thức mới nhất: [`v1.2.0-gw040ns`](https://github.com/gianguyen14/gw040ns-openwrt/releases/tag/v1.2.0-gw040ns) (Latest Stable — commit `a97b29a`)**
 > - **Đã xác minh trên phần cứng thật GW040-NS (`gw040ns-validate`: `PASS=9, WARN=0, FAIL=0`)**: GPON O5 ổn định, OMCI `generic` hoạt động, 0 cảnh báo quang học (BOSA alarms = 0), khớp 1:1 QDMA TX enqueue/completion, 0 QDMA/DMA drops, đủ 8 WAN TX BQL subqueues (`limit_min = 32768`), SMP IRQ affinity hoạt động, RAM khả dụng khỏe, và toàn bộ bảng phân vùng dual-slot MTD gốc nguyên vẹn.
+> - **`v1.3.0-gw040ns` (thử nghiệm)**: thêm tăng tốc phần cứng PPE do host lập trình cho LAN↔GPON (patch `950-40`, kèm GEM/T-CONT lấy từ dịch vụ OMCI). **Mặc định TẮT** và **chưa kiểm chứng trên phần cứng**. Khi tắt, đường dữ liệu giống hệt `v1.2.0`. Xem [docs/en7523-hw-acceleration.md](docs/en7523-hw-acceleration.md).
 > - **Kiến trúc Dual-Slot A/B an toàn**: Giữ nguyên 100% U-Boot gốc (`mtd0`), `romfile`, dữ liệu hiệu chuẩn Wi-Fi/quang (`reservearea`) và Firmware gốc VNPT tại **Slot A (`tclinux`)** ở chế độ `read-only`. OpenWrt chỉ ghi vào **Slot B (`tclinux_slave`, 30 MiB)** theo định dạng **`HDR2` + FIT** chuẩn U-Boot gốc và quay về FW gốc bằng 1 lệnh (`gw040ns-bootflag stock`).
 
 ---
@@ -118,6 +119,7 @@ Tất cả các bản phát hành trước và ảnh chẩn đoán RAM-boot (`in
 | [docs/installation-and-rollback.md](docs/installation-and-rollback.md) | Hướng dẫn sao lưu 12 MTD, cài đặt lần đầu vào Slot B, `sysupgrade`, quay về FW gốc bằng `gw040ns-bootflag stock` & phục hồi Failsafe |
 | [docs/gpon-omci-and-patches.md](docs/gpon-omci-and-patches.md) | Toàn bộ kiến trúc stack GPON/OMCI, danh mục chuỗi patch `950-01`..`950-39`, giải mã VLAN Class 171 và trạng thái đèn LED |
 | [docs/v1.2.0-optimization-report.md](docs/v1.2.0-optimization-report.md) | Báo cáo tối ưu hóa `v1.2.0`, ma trận khả năng tăng tốc phần cứng (PPE, TX CSUM/SG/TSO, BQL, RCU, Per-CPU, WED, DSA) & hướng dẫn SQM tùy chọn |
+| [docs/en7523-hw-acceleration.md](docs/en7523-hw-acceleration.md) | `v1.3.0`: dịch ngược kiến trúc NPU/PPE/WED của EN7523 từ firmware gốc, bố cục entry FOE + metadata GEM/T-CONT, ma trận khả năng, `gw040ns-accel` (bật/tắt/kiểm chứng), LuCI và cách quay lui |
 | [docs/mesh-multiwan-ppsk.md](docs/mesh-multiwan-ppsk.md) | Cấu hình EasyMesh (`prplmesh`), Roaming (`usteer`), PPSK (`wpad-openssl`), Multi-WAN (`gw040ns-wanport` + `mwan3`) và `bridger` |
 | [docs/R10-INDEPENDENT-AUDIT.md](docs/R10-INDEPENDENT-AUDIT.md) | Báo cáo kiểm toán độc lập an toàn quang học & boot R10 |
 
