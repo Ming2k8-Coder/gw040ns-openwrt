@@ -1,0 +1,76 @@
+From 7d04a3912c6305788bc593f53e64455e499806a4 Mon Sep 17 00:00:00 2001
+From: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
+Date: Sun, 20 Dec 2026 15:01:05 +0700
+Subject: [PATCH 03/15] airoha: en7523: exclude TX_DISABLE pad from PON pin
+ group
+
+Remove pin 28 (GPIO16, board-level optical TX_DISABLE line) from the
+EN7523 "pon" pinctrl group so drivers can request it as a GPIO while
+keeping GPIO17..21 muxed to the PON block.
+
+Origin: Long Ngo Tien <realldz@users.noreply.github.com> (realldz/econet-42x6-openwrt)
+
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
+---
+ ...TX-disable-pad-from-EN7523-pon-group.patch | 49 +++++++++++++++++++
+ 1 file changed, 49 insertions(+)
+ create mode 100644 target/linux/airoha/patches-6.18/202-29-pinctrl-airoha-exclude-TX-disable-pad-from-EN7523-pon-group.patch
+
+diff --git a/target/linux/airoha/patches-6.18/202-29-pinctrl-airoha-exclude-TX-disable-pad-from-EN7523-pon-group.patch b/target/linux/airoha/patches-6.18/202-29-pinctrl-airoha-exclude-TX-disable-pad-from-EN7523-pon-group.patch
+new file mode 100644
+index 0000000..b996718
+--- /dev/null
++++ b/target/linux/airoha/patches-6.18/202-29-pinctrl-airoha-exclude-TX-disable-pad-from-EN7523-pon-group.patch
+@@ -0,0 +1,49 @@
++Subject: [PATCH] pinctrl: airoha: exclude the TX_DISABLE pad from the EN7523 "pon" group
++
++The EN7523 "pon" pin group as introduced together with the SoC support
++lists pins 28..33, i.e. GPIO16..GPIO21.  Pin 28 is GPIO16, which on the
++EcoNet vGP-42X6V1 (and on the EN751221 reference design) is the
++board-level TX_DISABLE line of the optical frontend and is therefore
++consumed as a *GPIO* by the xPON PHY driver:
++
++    priv->tx_disable_gpio =
++        devm_gpiod_get(dev, "tx-disable", GPIOD_OUT_HIGH);   /* not optional */
++
++Applying the "pon" mux state claims every pin of the group through
++pin_request(), so the GPIO request for that very same pad is refused:
++
++    pinctrl-airoha-en7523 ...: pin gpio16 already requested by 1faf0000.phy;
++                               cannot claim for 1fbf0200.system-controller:pinctrl:528
++    pinctrl-airoha-en7523 ...: error -EINVAL: pin-28 (...:pinctrl:528)
++    airoha-xpon-phy 1faf0000.phy: error -EINVAL: failed to get TX disable GPIO
++    airoha-xpon-phy 1faf0000.phy: probe with driver airoha-xpon-phy failed with error -22
++
++which leaves the whole xPON stack unprobed (/sys/class/xpon empty, OMCI
++commands returning -ENODEV).
++
++Drop pin 28 from the group so that the PON-owned pads are muxed while
++GPIO16 keeps its split ownership, exactly as described in
++phy-airoha-xpon.c:
++
++    "PON pad routing belongs to pinctrl.  In particular GPIO16 is the
++     board-level TX_DISABLE line on the EN751221 reference design while
++     GPIO17..20 remain owned by the PON hardware."
++
++This mirrors the downstream fix (930-264: pon_pins { 16..20 } -> { 29..33 }).
++The PON_MODE register bit written by airoha_pinmux_set_mux() is unchanged.
++
++Origin: Long Ngo Tien <realldz@users.noreply.github.com> (realldz/econet-42x6-openwrt)
++
++Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
++---
++--- a/drivers/pinctrl/airoha/pinctrl-en7523.c
+++++ b/drivers/pinctrl/airoha/pinctrl-en7523.c
++@@ -330,7 +330,7 @@
++ 	PINCTRL_PIN(41, "pcie_reset1"),
++ };
++ 
++-static const int pon_pins[] = { 28, 29, 30, 31, 32, 33 };
+++static const int pon_pins[] = { 29, 30, 31, 32, 33 };
++ static const int pon_tod_1pps_pins[] = { 21 };
++ static const int gsw_tod_1pps_pins[] = { 21 };
++ static const int sipo_pins[] = { 13, 38 };
+-- 
+2.47.3
+

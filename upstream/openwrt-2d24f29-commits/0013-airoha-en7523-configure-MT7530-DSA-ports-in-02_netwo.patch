@@ -1,0 +1,44 @@
+From b347db6c43425cce0ec9757700dda96734576679 Mon Sep 17 00:00:00 2001
+From: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
+Date: Sun, 20 Dec 2026 15:01:05 +0700
+Subject: [PATCH 13/15] airoha: en7523: configure MT7530 DSA ports in
+ 02_network
+
+Configure br-lan over MT7530 DSA ports lan1..lan4 for vnpt,gw040-ns.
+
+Origin: Long Ngo Tien <realldz@users.noreply.github.com> (realldz/econet-42x6-openwrt)
+
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
+---
+ .../en7523/base-files/etc/board.d/02_network  | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+ create mode 100755 target/linux/airoha/en7523/base-files/etc/board.d/02_network
+
+diff --git a/target/linux/airoha/en7523/base-files/etc/board.d/02_network b/target/linux/airoha/en7523/base-files/etc/board.d/02_network
+new file mode 100755
+index 0000000..5da6e27
+--- /dev/null
++++ b/target/linux/airoha/en7523/base-files/etc/board.d/02_network
+@@ -0,0 +1,19 @@
++#!/bin/sh
++# SPDX-License-Identifier: GPL-2.0-only
++
++. /lib/functions/uci-defaults.sh
++. /lib/functions/system.sh
++
++board_config_update
++
++case "$(board_name)" in
++vnpt,gw040-ns)
++	ucidef_set_interface_lan "lan1 lan2 lan3 lan4"
++	lan_mac=$(sed -n 's/.*ethaddr=\([0-9a-fA-F:]*\).*/\1/p' /proc/cmdline)
++	[ -n "$lan_mac" ] && ucidef_set_interface_macaddr "lan" "$lan_mac"
++	;;
++esac
++
++board_config_flush
++
++exit 0
+-- 
+2.47.3
+

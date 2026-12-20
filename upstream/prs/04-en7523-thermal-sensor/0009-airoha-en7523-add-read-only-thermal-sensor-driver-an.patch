@@ -1,28 +1,34 @@
-From fbb5b280328d2a6fb387ef546ee58e627c879356 Mon Sep 17 00:00:00 2001
+From 84968577f67cb244993c6c5c92e11d7c5ae127ab Mon Sep 17 00:00:00 2001
 From: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
-Date: Sun, 20 Dec 2026 14:35:24 +0700
-Subject: [PATCH 4/7] airoha: en7523: add read-only thermal sensor driver and
+Date: Sun, 20 Dec 2026 15:01:05 +0700
+Subject: [PATCH 09/15] airoha: en7523: add read-only thermal sensor driver and
  DTSI node
 
 Add airoha,en7523-thermal read-only thermal diode backend rebased onto
-upstream regmap/multi-zone airoha_thermal.c (Linux 6.18.68).
+upstream regmap/multi-zone airoha_thermal.c (Linux 6.18.68), along with
+scu_reg, the disabled thermal DTSI node, and deduplicated THERMAL config.
 
 Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 ---
- target/linux/airoha/dts/en7523.dtsi           |  10 +
+ target/linux/airoha/dts/en7523.dtsi           |  15 ++
  target/linux/airoha/en7523/config-6.18        |   6 +
  ...08-thermal-airoha-add-en7523-support.patch | 205 ++++++++++++++++++
- 3 files changed, 221 insertions(+)
+ 3 files changed, 226 insertions(+)
  create mode 100644 target/linux/airoha/patches-6.18/402-08-thermal-airoha-add-en7523-support.patch
 
 diff --git a/target/linux/airoha/dts/en7523.dtsi b/target/linux/airoha/dts/en7523.dtsi
-index 17f9683..7096caf 100644
+index b6d1acd..4d95321 100644
 --- a/target/linux/airoha/dts/en7523.dtsi
 +++ b/target/linux/airoha/dts/en7523.dtsi
-@@ -383,4 +383,14 @@
+@@ -378,4 +378,19 @@
  			};
  		};
  	};
++
++	scu_reg: syscon@1fb00000 {
++		compatible = "airoha,en7523-scu-regs", "syscon";
++		reg = <0x1fb00000 0x1000>;
++	};
 +
 +	thermal: thermal-sensor@1efbd000 {
 +		compatible = "airoha,en7523-thermal";
@@ -35,19 +41,27 @@ index 17f9683..7096caf 100644
 +	};
  };
 diff --git a/target/linux/airoha/en7523/config-6.18 b/target/linux/airoha/en7523/config-6.18
-index e1a0b83..acd40d4 100644
+index f5dabcc..f77ee6a 100644
 --- a/target/linux/airoha/en7523/config-6.18
 +++ b/target/linux/airoha/en7523/config-6.18
-@@ -361,3 +361,9 @@ CONFIG_NET_DSA_MT7530=y
- CONFIG_NET_DSA_MT7530_MMIO=y
- CONFIG_NET_DSA_TAG_MTK=y
- CONFIG_SQUASHFS_XZ=y
+@@ -1,4 +1,5 @@
+ CONFIG_AIROHA_CPU_PM_DOMAIN=y
 +CONFIG_AIROHA_THERMAL=y
+ CONFIG_AIROHA_WATCHDOG=y
+ CONFIG_ALIGNMENT_TRAP=y
+ CONFIG_ARCH_32BIT_OFF_T=y
+@@ -309,6 +310,11 @@ CONFIG_STACKTRACE=y
+ CONFIG_SWPHY=y
+ CONFIG_SWP_EMULATE=y
+ CONFIG_SYS_SUPPORTS_APM_EMULATION=y
 +CONFIG_THERMAL=y
 +CONFIG_THERMAL_DEFAULT_GOV_STEP_WISE=y
 +CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS=0
 +CONFIG_THERMAL_GOV_STEP_WISE=y
 +CONFIG_THERMAL_OF=y
+ CONFIG_THREAD_INFO_IN_TASK=y
+ CONFIG_TICK_CPU_ACCOUNTING=y
+ CONFIG_TIMER_OF=y
 diff --git a/target/linux/airoha/patches-6.18/402-08-thermal-airoha-add-en7523-support.patch b/target/linux/airoha/patches-6.18/402-08-thermal-airoha-add-en7523-support.patch
 new file mode 100644
 index 0000000..79e19a5

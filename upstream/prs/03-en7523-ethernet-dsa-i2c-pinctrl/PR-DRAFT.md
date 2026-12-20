@@ -1,7 +1,13 @@
 # PR #3 (`openwrt/openwrt`) — `airoha: en7523: add Ethernet, MT7530 DSA, I2C, pinctrl and SoC DTSI nodes`
 
 - **Target repo**: `openwrt/openwrt` (`main`, verified on `2d24f29baa2b`)
-- **Patch file**: [`0003-airoha-en7523-add-Ethernet-MT7530-DSA-I2C-pinctrl-an.patch`](0003-airoha-en7523-add-Ethernet-MT7530-DSA-I2C-pinctrl-an.patch)
+- **Split Patch Files** (independent commits by subsystem):
+  - [`0003-airoha-en7523-exclude-TX_DISABLE-pad-from-PON-pin-gr.patch`](0003-airoha-en7523-exclude-TX_DISABLE-pad-from-PON-pin-gr.patch) (PR #3a: pinctrl — independent)
+  - [`0004-airoha-en7523-add-reset-pulse-operation-to-clk-en752.patch`](0004-airoha-en7523-add-reset-pulse-operation-to-clk-en752.patch) (PR #3b: clk/reset — independent)
+  - [`0005-airoha-en7523-add-i2c-mt7621-compatible-and-DTSI-nod.patch`](0005-airoha-en7523-add-i2c-mt7621-compatible-and-DTSI-nod.patch) (PR #3c: I2C — independent)
+  - [`0006-airoha-en7523-add-Frame-Engine-and-QDMA-support-to-a.patch`](0006-airoha-en7523-add-Frame-Engine-and-QDMA-support-to-a.patch) (PR #3d: `airoha_eth` — independent)
+  - [`0007-airoha-en7523-add-MT7530-MMIO-DSA-switch-support-and.patch`](0007-airoha-en7523-add-MT7530-MMIO-DSA-switch-support-and.patch) (PR #3e: MT7530 DSA — depends on `0006` for `&gdm1`)
+  - [`0008-airoha-en7523-configure-MT7530-internal-GPHY-LED-reg.patch`](0008-airoha-en7523-configure-MT7530-internal-GPHY-LED-reg.patch) (PR #3f: GPHY LED config — optional follow-up to `0007`)
 - **DT Binding Schemas**: [`upstream/bindings/net/airoha,en7523-eth.yaml`](../../bindings/net/airoha,en7523-eth.yaml), [`upstream/bindings/net/dsa/airoha,en7523-switch.yaml`](../../bindings/net/dsa/airoha,en7523-switch.yaml)
 - **Depends on**: None (rebased directly onto upstream `airoha_gdm_dev` on `2d24f29baa2b`)
 - **Origin / Attribution**:

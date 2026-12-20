@@ -1,0 +1,95 @@
+From 259c11dee199c594f51c40206a0cd5c1eb5db7aa Mon Sep 17 00:00:00 2001
+From: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
+Date: Sun, 20 Dec 2026 15:01:05 +0700
+Subject: [PATCH 04/15] airoha: en7523: add reset pulse operation to clk-en7523
+
+Implement the ->reset() callback for the EN7523 SCU reset controller so
+consumers calling reset_control_reset() do not fail with -EOPNOTSUPP.
+The redundant uninitialized-val fix is already present in Linux 6.18.68.
+
+Origin: Long Ngo Tien <realldz@users.noreply.github.com> (realldz/econet-42x6-openwrt)
+
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
+---
+ ...clk-en7523-add-reset-pulse-operation.patch | 69 +++++++++++++++++++
+ 1 file changed, 69 insertions(+)
+ create mode 100644 target/linux/airoha/patches-6.18/202-30-clk-en7523-add-reset-pulse-operation.patch
+
+diff --git a/target/linux/airoha/patches-6.18/202-30-clk-en7523-add-reset-pulse-operation.patch b/target/linux/airoha/patches-6.18/202-30-clk-en7523-add-reset-pulse-operation.patch
+new file mode 100644
+index 0000000..057b94f
+--- /dev/null
++++ b/target/linux/airoha/patches-6.18/202-30-clk-en7523-add-reset-pulse-operation.patch
+@@ -0,0 +1,69 @@
++Subject: [PATCH] clk: en7523: add reset pulse operation
++
++Port of the downstream patch 930-117 (Sirherobrine23).  airoha_xpon_probe()
++calls reset_control_reset() on its "mac" reset line (airoha_xpon.c:428,
++priv->mac_reset from devm_reset_control_get_optional_exclusive(dev, "mac")):
++
++    ret = reset_control_reset(priv->mac_reset);
++    if (ret) { dev_err(dev, "failed to reset xPON MAC: %d\n", ret); return ret; }
++
++reset_control_reset() returns -ENOTSUPP when the provider has no ->reset()
++callback (drivers/reset/core.c:366) and the EN7523 SCU reset controller only
++implemented assert/deassert/status, so every xPON probe failed with:
++
++    airoha-xpon 1fb60000.xmac: resetting GPON MAC before session start
++    airoha-xpon 1fb60000.xmac: failed to reset xPON MAC: -524   (-ENOTSUPP)
++    airoha-xpon 1fb60000.xmac: error -ENOTSUPP: error on register OMCI
++    airoha-xpon 1fb60000.xmac: probe with driver airoha-xpon failed with error -524
++
++Add the atomic assert/delay/deassert pulse, using the same long-pulse id list
++as the downstream patch (RST_NR_PER_BANK + {0,4,17}); every other reset,
++including EN7523_XPON_MAC_RST (=41), gets the short 10-50us pulse.
++The deterministic 'val' initialisation from the downstream patch is already
++present in this kernel (u32 val = 0), so that hunk is intentionally dropped.
++
++Origin: Long Ngo Tien <realldz@users.noreply.github.com> (realldz/econet-42x6-openwrt)
++
++Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
++---
++--- a/drivers/clk/clk-en7523.c
+++++ b/drivers/clk/clk-en7523.c
++@@ -1055,6 +1055,30 @@
++ 	return en7523_reset_update(rcdev, id, false);
++ }
++ 
+++static bool en7523_reset_needs_long_pulse(unsigned long id)
+++{
+++	return id == RST_NR_PER_BANK + 0 ||
+++	       id == RST_NR_PER_BANK + 4 ||
+++	       id == RST_NR_PER_BANK + 17;
+++}
+++
+++static int en7523_reset_reset(struct reset_controller_dev *rcdev,
+++			      unsigned long id)
+++{
+++	int err;
+++
+++	err = en7523_reset_assert(rcdev, id);
+++	if (err)
+++		return err;
+++
+++	if (en7523_reset_needs_long_pulse(id))
+++		usleep_range(5000, 6000);
+++	else
+++		usleep_range(10, 50);
+++
+++	return en7523_reset_deassert(rcdev, id);
+++}
+++
++ static int en7523_reset_status(struct reset_controller_dev *rcdev,
++ 			       unsigned long id)
++ {
++@@ -1086,6 +1110,7 @@
++ static const struct reset_control_ops en7581_reset_ops = {
++ 	.assert = en7523_reset_assert,
++ 	.deassert = en7523_reset_deassert,
+++	.reset = en7523_reset_reset,
++ 	.status = en7523_reset_status,
++ };
++ 
+-- 
+2.47.3
+

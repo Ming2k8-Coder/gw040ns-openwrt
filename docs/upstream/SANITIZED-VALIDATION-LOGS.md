@@ -131,7 +131,7 @@ Executed locally on `feat/upstream-preparation`:
 
 ```text
 Upstream OpenWrt base:  2d24f29baa2b547fe03f7d55e6374b34758cefb6 (Linux 6.18.68, airoha_gdm_dev)
-Git commit series:      upstream/openwrt-2d24f29-commits/0001..0007 (all 7 pass git apply --check)
+Git commit series:      upstream/openwrt-2d24f29-commits/0001..0015 (all 15 pass git apply --check)
 firmware-utils CMake:   mkvnpt-hdr2 built cleanly in openwrt/firmware-utils via CMake (-O2 -Wall -Wextra -Werror)
 Candidate artifact:     openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin (8,388,885 B)
 Candidate SHA-256:      230d24f9d932e5b3f1d6b01c16538b3af20e3bc41f580bc8388636a28df89e46

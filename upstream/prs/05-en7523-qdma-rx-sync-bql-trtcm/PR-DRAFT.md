@@ -1,7 +1,10 @@
 # PR #5 (`openwrt/openwrt`) — `airoha: en7523: add reusable QDMA RX sync, BQL batching and trTCM fixes`
 
 - **Target repo**: `openwrt/openwrt` (`main`, verified on `2d24f29baa2b`)
-- **Patch file**: [`0005-airoha-en7523-add-reusable-QDMA-RX-sync-BQL-batching.patch`](0005-airoha-en7523-add-reusable-QDMA-RX-sync-BQL-batching.patch)
+- **Split Patch Files** (independent `airoha_eth` changes, all depend on `0006`):
+  - [`0010-airoha-net-airoha-sync-only-received-bytes-on-QDMA-R.patch`](0010-airoha-net-airoha-sync-only-received-bytes-on-QDMA-R.patch) (PR #5a: QDMA RX exact-len DMA sync)
+  - [`0011-airoha-net-airoha-batch-per-subqueue-BQL-TX-completi.patch`](0011-airoha-net-airoha-batch-per-subqueue-BQL-TX-completi.patch) (PR #5b: per-subqueue BQL TX completion batching)
+  - [`0012-airoha-en7523-fix-WAN-egress-trTCM-token-bucket-shif.patch`](0012-airoha-en7523-fix-WAN-egress-trTCM-token-bucket-shif.patch) (PR #5c: EN7523 WAN egress trTCM bucket shift fix)
 - **Depends on**: PR #3 (`airoha_eth` EN7523 support)
 - **Origin / Attribution**:
   - `950-01` (RX exact-length DMA sync): `Benjamin Larsson <banan@ludd.ltu.se>` (`Sirherobrine23/airoha_kernel` `2071918b4300`)

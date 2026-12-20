@@ -1,46 +1,18 @@
-From e939dfe5e3ba8e0f5a19b580b075a641a937c280 Mon Sep 17 00:00:00 2001
+From e04a5e060d4905fb863ba93f0e746a2fb161e990 Mon Sep 17 00:00:00 2001
 From: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
-Date: Sun, 20 Dec 2026 14:35:24 +0700
-Subject: [PATCH 6/7] airoha: en7523: add HDR2-verified dual-slot sysupgrade
- and DSA 02_network
+Date: Sun, 20 Dec 2026 15:01:05 +0700
+Subject: [PATCH 14/15] airoha: en7523: add HDR2-verified dual-slot sysupgrade
+ for GW040-NS
 
-Add board-scoped platform.sh verifying HDR2 magic, FIT magic at +0x100,
-and inverted IEEE CRC32 before upgrading Slot B (tclinux_slave), plus
-02_network configuring br-lan across MT7530 DSA ports lan1..lan4.
+Verify HDR2 magic, FIT magic at +0x100, and bitwise-inverted IEEE 802.3
+CRC32 before writing Slot B (tclinux_slave) via platform_do_upgrade().
 
 Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 ---
- .../en7523/base-files/etc/board.d/02_network  | 19 ++++
  .../en7523/base-files/lib/upgrade/platform.sh | 95 +++++++++++++++++++
- 2 files changed, 114 insertions(+)
- create mode 100644 target/linux/airoha/en7523/base-files/etc/board.d/02_network
+ 1 file changed, 95 insertions(+)
  create mode 100644 target/linux/airoha/en7523/base-files/lib/upgrade/platform.sh
 
-diff --git a/target/linux/airoha/en7523/base-files/etc/board.d/02_network b/target/linux/airoha/en7523/base-files/etc/board.d/02_network
-new file mode 100644
-index 0000000..5da6e27
---- /dev/null
-+++ b/target/linux/airoha/en7523/base-files/etc/board.d/02_network
-@@ -0,0 +1,19 @@
-+#!/bin/sh
-+# SPDX-License-Identifier: GPL-2.0-only
-+
-+. /lib/functions/uci-defaults.sh
-+. /lib/functions/system.sh
-+
-+board_config_update
-+
-+case "$(board_name)" in
-+vnpt,gw040-ns)
-+	ucidef_set_interface_lan "lan1 lan2 lan3 lan4"
-+	lan_mac=$(sed -n 's/.*ethaddr=\([0-9a-fA-F:]*\).*/\1/p' /proc/cmdline)
-+	[ -n "$lan_mac" ] && ucidef_set_interface_macaddr "lan" "$lan_mac"
-+	;;
-+esac
-+
-+board_config_flush
-+
-+exit 0
 diff --git a/target/linux/airoha/en7523/base-files/lib/upgrade/platform.sh b/target/linux/airoha/en7523/base-files/lib/upgrade/platform.sh
 new file mode 100644
 index 0000000..cd914a9

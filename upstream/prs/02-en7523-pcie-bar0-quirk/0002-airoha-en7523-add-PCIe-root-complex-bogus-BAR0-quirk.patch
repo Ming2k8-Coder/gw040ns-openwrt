@@ -1,26 +1,40 @@
-From 8f957d567b119f086378e61dd14d738250ffe551 Mon Sep 17 00:00:00 2001
+From ae6ccc683a1a3447bdbf9dda9dcefe1c3b8ee2e1 Mon Sep 17 00:00:00 2001
 From: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
-Date: Sun, 20 Dec 2026 14:35:24 +0700
-Subject: [PATCH 2/7] airoha: en7523: add PCIe root-complex bogus BAR0 quirk
+Date: Sun, 20 Dec 2026 15:01:05 +0700
+Subject: [PATCH 02/15] airoha: en7523: add PCIe root-complex bogus BAR0 quirk
 
 EN7523 PCIe root ports advertise a bogus 4 GiB 64-bit prefetchable BAR 0,
 causing pci_enable_resources() to fail with -EINVAL and leaving Bus Master
 Enable clear so PCIe endpoints (e.g. MT7916) cannot fetch WFDMA descriptors.
 
-Origin: Long Ngo Tien <realldz@users.noreply.github.com> (realldz/econet-42x6-openwrt).
+Origin: Long Ngo Tien <realldz@users.noreply.github.com> (realldz/econet-42x6-openwrt)
 
 Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 ---
- ...PCI-quirk-airoha-EN7523-root-complex.patch | 46 +++++++++++++++++++
- 1 file changed, 46 insertions(+)
+ ...PCI-quirk-airoha-EN7523-root-complex.patch | 60 +++++++++++++++++++
+ 1 file changed, 60 insertions(+)
  create mode 100644 target/linux/airoha/patches-6.18/110-PCI-quirk-airoha-EN7523-root-complex.patch
 
 diff --git a/target/linux/airoha/patches-6.18/110-PCI-quirk-airoha-EN7523-root-complex.patch b/target/linux/airoha/patches-6.18/110-PCI-quirk-airoha-EN7523-root-complex.patch
 new file mode 100644
-index 0000000..8da2732
+index 0000000..ca3f54c
 --- /dev/null
 +++ b/target/linux/airoha/patches-6.18/110-PCI-quirk-airoha-EN7523-root-complex.patch
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,60 @@
++Subject: [PATCH] PCI: quirks: drop bogus BAR0 on Airoha EN7523 root complex
++
++The Airoha EN7523 / EcoNet 42X6 PCIe root ports advertise a bogus 4 GiB
++64-bit prefetchable BAR 0 (0x0000000c), causing pci_enable_resources()
++to fail with -EINVAL and leaving Bus Master Enable clear so PCIe
++endpoints (e.g. MT7916) cannot fetch WFDMA descriptors.
++
++Clear the bogus BARs and enable PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER
++on root-bus devices matching PCI_VENDOR_ID_MEDIATEK 0x0810/0x0811.
++
++Origin: Long Ngo Tien <realldz@users.noreply.github.com> (realldz/econet-42x6-openwrt)
++
++Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
++---
 +--- a/drivers/pci/quirks.c
 ++++ b/drivers/pci/quirks.c
 +@@ -6382,3 +6382,43 @@

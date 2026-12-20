@@ -1,0 +1,61 @@
+From 112a2d8f8e140530ce4b637092c1eb512bbb7f29 Mon Sep 17 00:00:00 2001
+From: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
+Date: Sun, 20 Dec 2026 15:01:05 +0700
+Subject: [PATCH 10/15] airoha: net: airoha: sync only received bytes on QDMA
+ RX
+
+Read and validate the RX descriptor length before calling
+dma_sync_single_for_cpu() so non-coherent ARMv7 SoCs like EN7523 do not
+invalidate unused tail bytes.
+
+Origin: Benjamin Larsson <banan@ludd.ltu.se> (Sirherobrine23/airoha_kernel 2071918b4300)
+
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
+---
+ ...-sync-only-received-bytes-on-qdma-rx.patch | 34 +++++++++++++++++++
+ 1 file changed, 34 insertions(+)
+ create mode 100644 target/linux/airoha/patches-6.18/950-01-net-airoha-sync-only-received-bytes-on-qdma-rx.patch
+
+diff --git a/target/linux/airoha/patches-6.18/950-01-net-airoha-sync-only-received-bytes-on-qdma-rx.patch b/target/linux/airoha/patches-6.18/950-01-net-airoha-sync-only-received-bytes-on-qdma-rx.patch
+new file mode 100644
+index 0000000..f9f8990
+--- /dev/null
++++ b/target/linux/airoha/patches-6.18/950-01-net-airoha-sync-only-received-bytes-on-qdma-rx.patch
+@@ -0,0 +1,34 @@
++From: Benjamin Larsson <banan@ludd.ltu.se>
++Subject: [PATCH] net: airoha: sync only the received bytes of an RX buffer
++
++Read and validate the descriptor length first and pass len to
++dma_sync_single_for_cpu(), avoiding unnecessary cache invalidation on
++non-coherent ARMv7 SoCs like EN7523.
++
++Origin: Sirherobrine23/airoha_kernel commit 2071918b4300, rebased onto
++upstream OpenWrt airoha_gdm_dev + EN7523 (Linux 6.18.68).
++
++Signed-off-by: Benjamin Larsson <banan@ludd.ltu.se>
++Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
++---
++--- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 13:02:39.376822326 +0700
+++++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 13:02:39.379073635 +0700
++@@ -1015,9 +1015,6 @@
++ 		q->tail = (q->tail + 1) % q->ndesc;
++ 		q->queued--;
++ 
++-		dma_sync_single_for_cpu(eth->dev, e->dma_addr,
++-					SKB_WITH_OVERHEAD(q->buf_size), dir);
++-
++ 		page = virt_to_head_page(e->buf);
++ 		len = airoha_is(eth, en7523) ?
++ 			FIELD_GET(EN7523_QDMA_DESC_LEN_MASK, desc_ctrl) :
++@@ -1027,6 +1024,8 @@
++ 		if (!len || data_len < len)
++ 			goto free_frag;
++ 
+++		dma_sync_single_for_cpu(eth->dev, e->dma_addr, len, dir);
+++
++ 		dev = airoha_qdma_get_gdm_dev(eth, desc);
++ 		if (IS_ERR(dev))
++ 			goto free_frag;
+-- 
+2.47.3
+

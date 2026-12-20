@@ -1,0 +1,87 @@
+From 2c04aaa855c2426671dd9c919014457609345ee6 Mon Sep 17 00:00:00 2001
+From: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
+Date: Sun, 20 Dec 2026 15:01:05 +0700
+Subject: [PATCH 05/15] airoha: en7523: add i2c-mt7621 compatible and DTSI node
+
+Add the "airoha,en7523-i2c" OF match entry (sharing i2c_an7581_data),
+enable CONFIG_I2C_MT7621, and add the disabled i2c0 node plus its
+20 MHz fixed-clock to en7523.dtsi.
+
+Based on prior EN7523 I2C enablement by Matheus Sampaio Queiroga
+<srherobrine20@gmail.com> (Sirherobrine23/airoha_kernel e42eada9caac).
+
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
+---
+ target/linux/airoha/dts/en7523.dtsi           | 16 ++++++++++++++
+ target/linux/airoha/en7523/config-6.18        |  1 +
+ ...-03-i2c-mt7621-add-EN7523-compatible.patch | 21 +++++++++++++++++++
+ 3 files changed, 38 insertions(+)
+ create mode 100644 target/linux/airoha/patches-6.18/930-03-i2c-mt7621-add-EN7523-compatible.patch
+
+diff --git a/target/linux/airoha/dts/en7523.dtsi b/target/linux/airoha/dts/en7523.dtsi
+index 98c902f..0181a05 100644
+--- a/target/linux/airoha/dts/en7523.dtsi
++++ b/target/linux/airoha/dts/en7523.dtsi
+@@ -223,4 +223,20 @@
+ 			spi-rx-bus-width = <2>;
+ 		};
+ 	};
++
++	i2cclock: i2cclock {
++		#clock-cells = <0>;
++		compatible = "fixed-clock";
++		clock-frequency = <20000000>;
++	};
++
++	i2c0: i2c@1fbf8000 {
++		compatible = "airoha,en7523-i2c";
++		reg = <0x1fbf8000 0x100>;
++		clocks = <&i2cclock>;
++		clock-frequency = <100000>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++		status = "disabled";
++	};
+ };
+diff --git a/target/linux/airoha/en7523/config-6.18 b/target/linux/airoha/en7523/config-6.18
+index 269e8ed..aecf51a 100644
+--- a/target/linux/airoha/en7523/config-6.18
++++ b/target/linux/airoha/en7523/config-6.18
+@@ -150,6 +150,7 @@ CONFIG_HOTPLUG_CPU=y
+ CONFIG_HW_RANDOM=y
+ CONFIG_HW_RANDOM_AIROHA=y
+ CONFIG_HZ_FIXED=0
++CONFIG_I2C_MT7621=y
+ CONFIG_INITRAMFS_SOURCE=""
+ # CONFIG_IOMMUFD is not set
+ # CONFIG_IOMMU_DEBUGFS is not set
+diff --git a/target/linux/airoha/patches-6.18/930-03-i2c-mt7621-add-EN7523-compatible.patch b/target/linux/airoha/patches-6.18/930-03-i2c-mt7621-add-EN7523-compatible.patch
+new file mode 100644
+index 0000000..7fac76a
+--- /dev/null
++++ b/target/linux/airoha/patches-6.18/930-03-i2c-mt7621-add-EN7523-compatible.patch
+@@ -0,0 +1,21 @@
++Subject: [PATCH] i2c: mt7621: add compatible for Airoha EN7523 SoC
++
++The Airoha/EcoNet EN7523 SIF I2C controller shares the same register
++layout and lack of SCL stretch as Airoha AN7581 (i2c_an7581_data).
++Add the "airoha,en7523-i2c" OF match entry.
++
++Based on prior EN7523 I2C enablement by Matheus Sampaio Queiroga
++<srherobrine20@gmail.com> (Sirherobrine23/airoha_kernel e42eada9caac).
++
++Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
++---
++--- a/drivers/i2c/busses/i2c-mt7621.c	2026-12-20 12:59:15.511077292 +0700
+++++ b/drivers/i2c/busses/i2c-mt7621.c	2026-12-20 12:59:15.511144035 +0700
++@@ -293,6 +293,7 @@
++ 
++ static const struct of_device_id i2c_mtk_dt_ids[] = {
++ 	{ .compatible = "mediatek,mt7621-i2c", .data = &i2c_mt7621_data },
+++	{ .compatible = "airoha,en7523-i2c", .data = &i2c_an7581_data },
++ 	{ .compatible = "airoha,an7581-i2c", .data = &i2c_an7581_data },
++ 	{ .compatible = "airoha,an7589-i2c", .data = &i2c_an7589_data },
++ 	{ /* sentinel */ }
+-- 
+2.47.3
+

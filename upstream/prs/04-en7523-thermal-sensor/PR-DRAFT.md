@@ -1,7 +1,7 @@
 # PR #4 (`openwrt/openwrt`) — `airoha: en7523: add read-only thermal sensor driver and DTSI node`
 
 - **Target repo**: `openwrt/openwrt` (`main`, verified on `2d24f29baa2b`)
-- **Patch file**: [`0004-airoha-en7523-add-read-only-thermal-sensor-driver-an.patch`](0004-airoha-en7523-add-read-only-thermal-sensor-driver-an.patch)
+- **Patch file**: [`0009-airoha-en7523-add-read-only-thermal-sensor-driver-an.patch`](0009-airoha-en7523-add-read-only-thermal-sensor-driver-an.patch) (includes `scu_reg`, deduplicated `CONFIG_THERMAL*`)
 - **DT Binding Schema**: [`upstream/bindings/thermal/airoha,en7523-thermal.yaml`](../../bindings/thermal/airoha,en7523-thermal.yaml)
 - **Depends on**: PR #3 (`scu_reg` syscon in `en7523.dtsi`)
 - **Author / DCO**: `Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>`

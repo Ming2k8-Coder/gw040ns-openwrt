@@ -1,7 +1,7 @@
 # PR #7 (`openwrt/openwrt`) — `airoha: en7523: add VNPT iGate GW040-NS board support`
 
 - **Target repo**: `openwrt/openwrt` (`main`, verified on `2d24f29baa2b`)
-- **Patch file**: [`0007-airoha-en7523-add-VNPT-iGate-GW040-NS-board-support.patch`](0007-airoha-en7523-add-VNPT-iGate-GW040-NS-board-support.patch)
+- **Patch file**: [`0015-airoha-en7523-add-VNPT-iGate-GW040-NS-board-support.patch`](0015-airoha-en7523-add-VNPT-iGate-GW040-NS-board-support.patch) (depends on PR #0, `0001`–`0007`, `0009`, `0013`, `0014`)
 - **DT Binding Schema**: [`upstream/bindings/arm/airoha,vnpt-gw040-ns.yaml`](../../bindings/arm/airoha,vnpt-gw040-ns.yaml)
 - **Depends on**: PR #0 (`openwrt/firmware-utils` `mkvnpt-hdr2`), PR #1–#4, PR #6
 - **Author / DCO**: `Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>`

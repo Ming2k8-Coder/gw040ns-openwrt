@@ -55,7 +55,7 @@ flowchart TD
 - **Hardware-Validated Full GPON Build Baseline (`v1.2.0-gw040ns`)**: `openwrt/openwrt` commit `9b95be917b2804cf877ca05c078175b37a3a95bf` (Linux `6.18.54`).
 - **Phase 2 Upstream Base-Board Build Baseline (Verified Clean Build)**: `openwrt/openwrt` `main` commit `2d24f29baa2b547fe03f7d55e6374b34758cefb6` (Linux `6.18.68`, `airoha_gdm_dev` architecture).
   - **Ready-to-Review Split PR Packages (1 `firmware-utils` + 7 `openwrt/openwrt`)**: [`prs/`](prs/README.md).
-  - **Actual Git Commit Series (`git format-patch`, verified `git apply --check` on `2d24f29baa2b`)**: [`openwrt-2d24f29-commits/`](openwrt-2d24f29-commits/) (`0001`..`0007`, `930-06` squashed cleanly into `0003`).
+  - **Actual Git Commit Series (`git format-patch`, verified `git apply --check` on `2d24f29baa2b`)**: [`openwrt-2d24f29-commits/`](openwrt-2d24f29-commits/) (`0001`..`0015`, split into independent commits by subsystem with deduplicated `config-6.18`).
   - **Rebased Linux `6.18.68` Kernel Patches (`--fuzz=0` verified)**: [`openwrt-2d24f29-patches/`](openwrt-2d24f29-patches/) (`402-08`, `930-03`..`930-06`, `950-01`..`950-03`).
   - **`openwrt/firmware-utils` CMake Patch (CMake-built & HDR2-verified)**: [`series/04-hdr2-fit-firmware-image/0001-firmware-utils-add-mkvnpt-hdr2.patch`](series/04-hdr2-fit-firmware-image/0001-firmware-utils-add-mkvnpt-hdr2.patch).
   - **Devicetree Binding YAML Schemas (`4/4` validated)**: [`bindings/`](bindings/).

@@ -1,7 +1,9 @@
 # PR #6 (`openwrt/openwrt`) — `airoha: en7523: add HDR2-verified dual-slot sysupgrade and DSA 02_network`
 
 - **Target repo**: `openwrt/openwrt` (`main`, verified on `2d24f29baa2b`)
-- **Patch file**: [`0006-airoha-en7523-add-HDR2-verified-dual-slot-sysupgrade.patch`](0006-airoha-en7523-add-HDR2-verified-dual-slot-sysupgrade.patch)
+- **Split Patch Files**:
+  - [`0013-airoha-en7523-configure-MT7530-DSA-ports-in-02_netwo.patch`](0013-airoha-en7523-configure-MT7530-DSA-ports-in-02_netwo.patch) (PR #6a: DSA `02_network` — depends on `0007`)
+  - [`0014-airoha-en7523-add-HDR2-verified-dual-slot-sysupgrade.patch`](0014-airoha-en7523-add-HDR2-verified-dual-slot-sysupgrade.patch) (PR #6b: HDR2 dual-slot `platform.sh` — depends on PR #0)
 - **Depends on**: PR #1, PR #3
 - **Origin / Attribution**: `platform.sh` structure & `02_network` DSA rationale from `Long Ngo Tien <realldz@users.noreply.github.com>` (`realldz/econet-42x6-openwrt`); HDR2 verification logic by `Gia Nguyen`
 - **DCO**: `Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>`

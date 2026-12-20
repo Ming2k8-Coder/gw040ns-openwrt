@@ -1,45 +1,31 @@
-From 26a3a514e5d1b790305016eb30331d48f4edacc4 Mon Sep 17 00:00:00 2001
+From cd637abce4693ec4a6609a50a8da824a2f915730 Mon Sep 17 00:00:00 2001
 From: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
-Date: Sun, 20 Dec 2026 14:35:24 +0700
-Subject: [PATCH 3/7] airoha: en7523: add Ethernet, MT7530 DSA, I2C, pinctrl
- and SoC DTSI nodes
+Date: Sun, 20 Dec 2026 15:01:05 +0700
+Subject: [PATCH 06/15] airoha: en7523: add Frame Engine and QDMA support to
+ airoha_eth
 
-Enable reusable Airoha EN7523 SoC peripherals rebased onto upstream
-airoha_gdm_dev (Linux 6.18.68), including the airoha_gdm_dev compile fixes
-and non-interactive Kconfig defaults:
-- airoha_eth EN7523 Frame Engine & QDMA support (Benjamin Larsson, Matheus Sampaio Queiroga)
-- MT7530 MMIO 4x GbE DSA switch support (Matheus Sampaio Queiroga)
-- i2c-mt7621 EN7523 SIF compatible
-- pinctrl TX_DISABLE pad exclusion & clk-en7523 reset pulse (Long Ngo Tien)
-- SoC peripheral nodes in en7523.dtsi (disabled by default)
+Add EN7523 Frame Engine, QDMA0/QDMA1, GDMP, and PPE support rebased onto
+upstream OpenWrt airoha_gdm_dev (Linux 6.18.68), along with the matching
+airoha_gdm_dev build fixes, SoC pinctrl MFD node, Ethernet node (disabled
+by default), and deduplicated kernel config options.
 
-Note: Confirm upstream author Ack/Signed-off-by tags for rebased inherited
-patches before merging upstream.
+Note: Request upstream author Acked-by/Signed-off-by confirmation for the
+rebased inherited airoha_eth patches before merging upstream.
 
 Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 ---
- target/linux/airoha/dts/en7523.dtsi           |  204 +-
- target/linux/airoha/en7523/config-6.18        |   71 +-
- ...TX-disable-pad-from-EN7523-pon-group.patch |   46 +
- ...clk-en7523-add-reset-pulse-operation.patch |   66 +
- ...01-net-dsa-mt7530-Add-EN7523-support.patch |  171 +
- ...530-Enable-LED-controller-for-EN7523.patch |   84 +
- ...-03-i2c-mt7621-add-EN7523-compatible.patch |   21 +
+ target/linux/airoha/dts/en7523.dtsi           |  100 +-
+ target/linux/airoha/en7523/config-6.18        |   39 +-
  ...locate-GDM-ports-before-QDMA-hw-init.patch |   69 +
  ...05-net-airoha-Add-EN7523-SoC-support.patch | 3008 +++++++++++++++++
  ...ha-en7523-airoha-gdm-dev-build-fixes.patch |   50 +
- 10 files changed, 3752 insertions(+), 38 deletions(-)
- create mode 100644 target/linux/airoha/patches-6.18/202-29-pinctrl-airoha-exclude-TX-disable-pad-from-EN7523-pon-group.patch
- create mode 100644 target/linux/airoha/patches-6.18/202-30-clk-en7523-add-reset-pulse-operation.patch
- create mode 100644 target/linux/airoha/patches-6.18/930-01-net-dsa-mt7530-Add-EN7523-support.patch
- create mode 100644 target/linux/airoha/patches-6.18/930-02-net-dsa-mt7530-Enable-LED-controller-for-EN7523.patch
- create mode 100644 target/linux/airoha/patches-6.18/930-03-i2c-mt7621-add-EN7523-compatible.patch
+ 5 files changed, 3230 insertions(+), 36 deletions(-)
  create mode 100644 target/linux/airoha/patches-6.18/930-04-net-airoha-allocate-GDM-ports-before-QDMA-hw-init.patch
  create mode 100644 target/linux/airoha/patches-6.18/930-05-net-airoha-Add-EN7523-SoC-support.patch
  create mode 100644 target/linux/airoha/patches-6.18/930-06-net-airoha-en7523-airoha-gdm-dev-build-fixes.patch
 
 diff --git a/target/linux/airoha/dts/en7523.dtsi b/target/linux/airoha/dts/en7523.dtsi
-index 98c902f..17f9683 100644
+index 0181a05..ddfe717 100644
 --- a/target/linux/airoha/dts/en7523.dtsi
 +++ b/target/linux/airoha/dts/en7523.dtsi
 @@ -21,7 +21,7 @@
@@ -95,31 +81,10 @@ index 98c902f..17f9683 100644
  
  		clocks = <&scu EN7523_CLK_SPI>;
  		clock-names = "spi";
-@@ -223,4 +204,183 @@
- 			spi-rx-bus-width = <2>;
- 		};
+@@ -239,4 +220,79 @@
+ 		#size-cells = <0>;
+ 		status = "disabled";
  	};
-+
-+	scu_reg: syscon@1fb00000 {
-+		compatible = "airoha,en7523-scu-regs", "syscon";
-+		reg = <0x1fb00000 0x1000>;
-+	};
-+
-+	i2cclock: i2cclock {
-+		#clock-cells = <0>;
-+		compatible = "fixed-clock";
-+		clock-frequency = <20000000>;
-+	};
-+
-+	i2c0: i2c@1fbf8000 {
-+		compatible = "airoha,en7523-i2c";
-+		reg = <0x1fbf8000 0x100>;
-+		clocks = <&i2cclock>;
-+		clock-frequency = <100000>;
-+		#address-cells = <1>;
-+		#size-cells = <0>;
-+		status = "disabled";
-+	};
 +
 +	system-controller@1fbf0200 {
 +		compatible = "syscon", "simple-mfd";
@@ -195,101 +160,12 @@ index 98c902f..17f9683 100644
 +			status = "disabled";
 +		};
 +	};
-+
-+	switch: switch@1fb58000 {
-+		compatible = "airoha,en7523-switch";
-+		reg = <0x1fb58000 0x8000>;
-+		resets = <&scu EN7523_GSW_RST>;
-+		interrupt-controller;
-+		#interrupt-cells = <1>;
-+		interrupt-parent = <&gic>;
-+		interrupts = <GIC_SPI 31 IRQ_TYPE_LEVEL_HIGH>;
-+		#address-cells = <1>;
-+		#size-cells = <1>;
-+		status = "disabled";
-+
-+		ports {
-+			#address-cells = <1>;
-+			#size-cells = <0>;
-+
-+			gsw_port1: port@1 {
-+				reg = <1>;
-+				label = "lan1";
-+				phy-mode = "internal";
-+				phy-handle = <&gsw_phy1>;
-+			};
-+
-+			gsw_port2: port@2 {
-+				reg = <2>;
-+				label = "lan2";
-+				phy-mode = "internal";
-+				phy-handle = <&gsw_phy2>;
-+			};
-+
-+			gsw_port3: port@3 {
-+				reg = <3>;
-+				label = "lan3";
-+				phy-mode = "internal";
-+				phy-handle = <&gsw_phy3>;
-+			};
-+
-+			gsw_port4: port@4 {
-+				reg = <4>;
-+				label = "lan4";
-+				phy-mode = "internal";
-+				phy-handle = <&gsw_phy4>;
-+			};
-+
-+			port@6 {
-+				reg = <6>;
-+				ethernet = <&gdm1>;
-+				phy-mode = "internal";
-+
-+				fixed-link {
-+					speed = <10000>;
-+					full-duplex;
-+					pause;
-+				};
-+			};
-+		};
-+
-+		mdio: mdio {
-+			#address-cells = <1>;
-+			#size-cells = <0>;
-+
-+			gsw_phy1: ethernet-phy@9 {
-+				compatible = "ethernet-phy-ieee802.3-c22";
-+				reg = <9>;
-+			};
-+
-+			gsw_phy2: ethernet-phy@a {
-+				compatible = "ethernet-phy-ieee802.3-c22";
-+				reg = <10>;
-+			};
-+
-+			gsw_phy3: ethernet-phy@b {
-+				compatible = "ethernet-phy-ieee802.3-c22";
-+				reg = <11>;
-+			};
-+
-+			gsw_phy4: ethernet-phy@c {
-+				compatible = "ethernet-phy-ieee802.3-c22";
-+				reg = <12>;
-+			};
-+		};
-+	};
  };
 diff --git a/target/linux/airoha/en7523/config-6.18 b/target/linux/airoha/en7523/config-6.18
-index 269e8ed..e1a0b83 100644
+index aecf51a..65d9377 100644
 --- a/target/linux/airoha/en7523/config-6.18
 +++ b/target/linux/airoha/en7523/config-6.18
-@@ -1,4 +1,5 @@
- CONFIG_AIROHA_CPU_PM_DOMAIN=y
-+CONFIG_AIROHA_THERMAL=y
- CONFIG_AIROHA_WATCHDOG=y
- CONFIG_ALIGNMENT_TRAP=y
- CONFIG_ARCH_32BIT_OFF_T=y
-@@ -16,15 +17,16 @@ CONFIG_ARCH_SELECT_MEMORY_MODEL=y
+@@ -16,15 +16,16 @@ CONFIG_ARCH_SELECT_MEMORY_MODEL=y
  CONFIG_ARCH_SPARSEMEM_ENABLE=y
  CONFIG_ARCH_STACKWALK=y
  CONFIG_ARCH_SUSPEND_POSSIBLE=y
@@ -307,7 +183,7 @@ index 269e8ed..e1a0b83 100644
  CONFIG_ARM_HAS_GROUP_RELOCS=y
  CONFIG_ARM_HEAVY_MB=y
  # CONFIG_ARM_HIGHBANK_CPUIDLE is not set
-@@ -42,15 +44,13 @@ CONFIG_ATAGS=y
+@@ -42,12 +43,10 @@ CONFIG_ATAGS=y
  CONFIG_AUTO_ZRELADDR=y
  CONFIG_BINFMT_FLAT_ARGVP_ENVP_ON_STACK=y
  CONFIG_BLK_DEV_SD=y
@@ -318,14 +194,9 @@ index 269e8ed..e1a0b83 100644
  CONFIG_CACHE_L2X0=y
 -CONFIG_CC_HAVE_STACKPROTECTOR_TLS=y
  CONFIG_CLONE_BACKWARDS=y
--CONFIG_CMDLINE="rootfstype=squashfs,jffs2"
--CONFIG_CMDLINE_FROM_BOOTLOADER=y
-+CONFIG_CMDLINE="root= rootfstype=squashfs,jffs2"
-+CONFIG_CMDLINE_EXTEND=y
- CONFIG_COMMON_CLK=y
- CONFIG_COMMON_CLK_EN7523=y
- CONFIG_COMPACT_UNEVICTABLE_DEFAULT=1
-@@ -79,9 +79,11 @@ CONFIG_CPU_TLB_V7=y
+ CONFIG_CMDLINE="rootfstype=squashfs,jffs2"
+ CONFIG_CMDLINE_FROM_BOOTLOADER=y
+@@ -79,9 +78,11 @@ CONFIG_CPU_TLB_V7=y
  CONFIG_CPU_V7=y
  CONFIG_CRC16=y
  CONFIG_CRYPTO_DEFLATE=y
@@ -337,19 +208,18 @@ index 269e8ed..e1a0b83 100644
  CONFIG_CRYPTO_LIB_UTILS=y
  CONFIG_CRYPTO_LZO=y
  CONFIG_CRYPTO_ZSTD=y
-@@ -90,7 +92,10 @@ CONFIG_DCACHE_WORD_ACCESS=y
+@@ -90,7 +91,9 @@ CONFIG_DCACHE_WORD_ACCESS=y
  CONFIG_DEBUG_INFO=y
  CONFIG_DEBUG_LL_INCLUDE="mach/debug-macro.S"
  CONFIG_DEBUG_MISC=y
 -CONFIG_DMA_OPS=y
-+CONFIG_DECOMPRESS_XZ=y
 +CONFIG_DEV_COREDUMP=y
 +CONFIG_DMA_NEED_SYNC=y
 +CONFIG_DMA_OPS_HELPERS=y
  CONFIG_DTC=y
  CONFIG_EDAC_ATOMIC_SCRUB=y
  CONFIG_EDAC_SUPPORT=y
-@@ -103,13 +108,13 @@ CONFIG_FWNODE_MDIO=y
+@@ -103,13 +106,13 @@ CONFIG_FWNODE_MDIO=y
  CONFIG_FWNODE_PCS=y
  CONFIG_FW_LOADER_PAGED_BUF=y
  CONFIG_FW_LOADER_SYSFS=y
@@ -364,7 +234,7 @@ index 269e8ed..e1a0b83 100644
  CONFIG_GENERIC_CPU_VULNERABILITIES=y
  CONFIG_GENERIC_EARLY_IOREMAP=y
  CONFIG_GENERIC_GETTIMEOFDAY=y
-@@ -131,11 +136,11 @@ CONFIG_GENERIC_SMP_IDLE_THREAD=y
+@@ -131,11 +134,11 @@ CONFIG_GENERIC_SMP_IDLE_THREAD=y
  CONFIG_GENERIC_STRNCPY_FROM_USER=y
  CONFIG_GENERIC_STRNLEN_USER=y
  CONFIG_GENERIC_TIME_VSYSCALL=y
@@ -377,15 +247,15 @@ index 269e8ed..e1a0b83 100644
  # CONFIG_HARDEN_BRANCH_HISTORY is not set
  # CONFIG_HARDEN_BRANCH_PREDICTOR is not set
  CONFIG_HARDIRQS_SW_RESEND=y
-@@ -150,6 +155,7 @@ CONFIG_HOTPLUG_CPU=y
- CONFIG_HW_RANDOM=y
+@@ -151,6 +154,7 @@ CONFIG_HW_RANDOM=y
  CONFIG_HW_RANDOM_AIROHA=y
  CONFIG_HZ_FIXED=0
+ CONFIG_I2C_MT7621=y
 +# CONFIG_INITRAMFS_FORCE is not set
  CONFIG_INITRAMFS_SOURCE=""
  # CONFIG_IOMMUFD is not set
  # CONFIG_IOMMU_DEBUGFS is not set
-@@ -161,6 +167,8 @@ CONFIG_IRQSTACKS=y
+@@ -162,6 +166,8 @@ CONFIG_IRQSTACKS=y
  CONFIG_IRQ_DOMAIN=y
  CONFIG_IRQ_DOMAIN_HIERARCHY=y
  CONFIG_IRQ_FORCED_THREADING=y
@@ -394,11 +264,8 @@ index 269e8ed..e1a0b83 100644
  CONFIG_IRQ_TIME_ACCOUNTING=y
  CONFIG_IRQ_WORK=y
  # CONFIG_LEDS_BRIGHTNESS_HW_CHANGED is not set
-@@ -169,16 +177,16 @@ CONFIG_LOCK_DEBUGGING_SUPPORT=y
- CONFIG_LOCK_SPIN_ON_OWNER=y
- CONFIG_LZO_COMPRESS=y
+@@ -172,8 +178,6 @@ CONFIG_LZO_COMPRESS=y
  CONFIG_LZO_DECOMPRESS=y
-+CONFIG_MANGLE_BOOTARGS=y
  # CONFIG_MDIO_AIROHA is not set
  CONFIG_MDIO_BUS=y
 -CONFIG_MDIO_DEVICE=y
@@ -406,27 +273,15 @@ index 269e8ed..e1a0b83 100644
  # CONFIG_MFD_AIROHA_GPIO_SYSCTL is not set
  CONFIG_MFD_SYSCON=y
  CONFIG_MIGHT_HAVE_CACHE_L2X0=y
- CONFIG_MIGRATION=y
- CONFIG_MMU_LAZY_TLB_REFCOUNT=y
- CONFIG_MODULES_USE_ELF_REL=y
-+CONFIG_MTD_CMDLINE_PARTS=y
- CONFIG_MTD_NAND_CORE=y
- CONFIG_MTD_NAND_ECC=y
- CONFIG_MTD_NAND_ECC_SW_HAMMING=y
-@@ -196,6 +204,12 @@ CONFIG_NEED_SRCU_NMI_SAFE=y
+@@ -197,6 +201,7 @@ CONFIG_NEED_SRCU_NMI_SAFE=y
  CONFIG_NET_AIROHA=y
  # CONFIG_NET_AIROHA_FLOW_STATS is not set
  CONFIG_NET_AIROHA_NPU=y
 +CONFIG_NET_DEVLINK=y
-+CONFIG_NET_DSA=y
-+CONFIG_NET_DSA_MT7530=y
-+# CONFIG_NET_DSA_MT7530_MDIO is not set
-+CONFIG_NET_DSA_MT7530_MMIO=y
-+CONFIG_NET_DSA_TAG_MTK=y
  CONFIG_NET_EGRESS=y
  CONFIG_NET_FLOW_LIMIT=y
  CONFIG_NET_INGRESS=y
-@@ -208,6 +222,7 @@ CONFIG_NO_HZ_COMMON=y
+@@ -209,6 +214,7 @@ CONFIG_NO_HZ_COMMON=y
  CONFIG_NO_HZ_IDLE=y
  CONFIG_NR_CPUS=2
  CONFIG_NVMEM=y
@@ -434,7 +289,7 @@ index 269e8ed..e1a0b83 100644
  CONFIG_NVMEM_LAYOUTS=y
  CONFIG_NVMEM_SYSFS=y
  CONFIG_OF=y
-@@ -222,7 +237,6 @@ CONFIG_OLD_SIGACTION=y
+@@ -223,7 +229,6 @@ CONFIG_OLD_SIGACTION=y
  CONFIG_OLD_SIGSUSPEND3=y
  CONFIG_OUTER_CACHE=y
  CONFIG_OUTER_CACHE_SYNC=y
@@ -442,7 +297,7 @@ index 269e8ed..e1a0b83 100644
  CONFIG_PAGE_BLOCK_MAX_ORDER=10
  CONFIG_PAGE_OFFSET=0xC0000000
  CONFIG_PAGE_POOL=y
-@@ -240,10 +254,15 @@ CONFIG_PCI_MSI=y
+@@ -241,10 +246,15 @@ CONFIG_PCI_MSI=y
  # CONFIG_PCS_AIROHA_AN7581 is not set
  # CONFIG_PCS_AIROHA_AN7583 is not set
  CONFIG_PERF_USE_VMALLOC=y
@@ -459,7 +314,7 @@ index 269e8ed..e1a0b83 100644
  CONFIG_PINCTRL=y
  CONFIG_PINCTRL_AIROHA=y
  # CONFIG_PINCTRL_AIROHA_AN7563 is not set
-@@ -254,15 +273,17 @@ CONFIG_PINCTRL_AIROHA_EN7523=y
+@@ -255,15 +265,16 @@ CONFIG_PINCTRL_AIROHA_EN7523=y
  # CONFIG_PINCTRL_AIROHA_EN7528 is not set
  CONFIG_PM=y
  CONFIG_PM_CLK=y
@@ -473,13 +328,12 @@ index 269e8ed..e1a0b83 100644
  CONFIG_RANDSTRUCT_NONE=y
  CONFIG_RAS=y
  CONFIG_RATIONAL=y
-+CONFIG_RD_XZ=y
  CONFIG_REGMAP=y
 +CONFIG_REGMAP_IRQ=y
  CONFIG_REGMAP_MMIO=y
  CONFIG_RESET_CONTROLLER=y
  CONFIG_RFS_ACCEL=y
-@@ -276,7 +297,6 @@ CONFIG_SERIAL_8250_FSL=y
+@@ -277,7 +288,6 @@ CONFIG_SERIAL_8250_FSL=y
  # CONFIG_SERIAL_8250_SHARE_IRQ is not set
  CONFIG_SERIAL_MCTRL_GPIO=y
  CONFIG_SERIAL_OF_PLATFORM=y
@@ -487,7 +341,7 @@ index 269e8ed..e1a0b83 100644
  CONFIG_SG_POOL=y
  CONFIG_SMP=y
  CONFIG_SMP_ON_UP=y
-@@ -284,7 +304,6 @@ CONFIG_SOCK_RX_QUEUE_MAPPING=y
+@@ -285,7 +295,6 @@ CONFIG_SOCK_RX_QUEUE_MAPPING=y
  CONFIG_SOFTIRQ_ON_OWN_STACK=y
  CONFIG_SPARSE_IRQ=y
  CONFIG_SPI=y
@@ -495,19 +349,7 @@ index 269e8ed..e1a0b83 100644
  CONFIG_SPI_AIROHA_SNFI=y
  CONFIG_SPI_MASTER=y
  CONFIG_SPI_MEM=y
-@@ -293,6 +312,11 @@ CONFIG_STACKTRACE=y
- CONFIG_SWPHY=y
- CONFIG_SWP_EMULATE=y
- CONFIG_SYS_SUPPORTS_APM_EMULATION=y
-+CONFIG_THERMAL=y
-+CONFIG_THERMAL_DEFAULT_GOV_STEP_WISE=y
-+CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS=0
-+CONFIG_THERMAL_GOV_STEP_WISE=y
-+CONFIG_THERMAL_OF=y
- CONFIG_THREAD_INFO_IN_TASK=y
- CONFIG_TICK_CPU_ACCOUNTING=y
- CONFIG_TIMER_OF=y
-@@ -306,9 +330,11 @@ CONFIG_USB=y
+@@ -307,9 +316,11 @@ CONFIG_USB=y
  CONFIG_USB_COMMON=y
  CONFIG_USB_SUPPORT=y
  CONFIG_USB_XHCI_HCD=y
@@ -519,441 +361,6 @@ index 269e8ed..e1a0b83 100644
  CONFIG_WATCHDOG_CORE=y
  # CONFIG_WQ_POWER_EFFICIENT_DEFAULT is not set
  CONFIG_XPS=y
-@@ -322,3 +348,16 @@ CONFIG_ZLIB_INFLATE=y
- CONFIG_ZSTD_COMMON=y
- CONFIG_ZSTD_COMPRESS=y
- CONFIG_ZSTD_DECOMPRESS=y
-+
-+CONFIG_I2C_MT7621=y
-+CONFIG_JFFS2_FS=y
-+CONFIG_JFFS2_FS_DEBUG=0
-+CONFIG_MEDIATEK_GE_SOC_PHY=y
-+CONFIG_MTD_BLOCK=y
-+CONFIG_MTD_CMDLINE_PARTS=y
-+CONFIG_NET_DSA=y
-+CONFIG_NET_DSA_MT7530=y
-+# CONFIG_NET_DSA_MT7530_MDIO is not set
-+CONFIG_NET_DSA_MT7530_MMIO=y
-+CONFIG_NET_DSA_TAG_MTK=y
-+CONFIG_SQUASHFS_XZ=y
-diff --git a/target/linux/airoha/patches-6.18/202-29-pinctrl-airoha-exclude-TX-disable-pad-from-EN7523-pon-group.patch b/target/linux/airoha/patches-6.18/202-29-pinctrl-airoha-exclude-TX-disable-pad-from-EN7523-pon-group.patch
-new file mode 100644
-index 0000000..58b3da5
---- /dev/null
-+++ b/target/linux/airoha/patches-6.18/202-29-pinctrl-airoha-exclude-TX-disable-pad-from-EN7523-pon-group.patch
-@@ -0,0 +1,46 @@
-+From: econet-42x6 port <local>
-+Subject: [PATCH] pinctrl: airoha: exclude the TX_DISABLE pad from the EN7523 "pon" group
-+
-+The EN7523 "pon" pin group as introduced together with the SoC support
-+lists pins 28..33, i.e. GPIO16..GPIO21.  Pin 28 is GPIO16, which on the
-+EcoNet vGP-42X6V1 (and on the EN751221 reference design) is the
-+board-level TX_DISABLE line of the optical frontend and is therefore
-+consumed as a *GPIO* by the xPON PHY driver:
-+
-+    priv->tx_disable_gpio =
-+        devm_gpiod_get(dev, "tx-disable", GPIOD_OUT_HIGH);   /* not optional */
-+
-+Applying the "pon" mux state claims every pin of the group through
-+pin_request(), so the GPIO request for that very same pad is refused:
-+
-+    pinctrl-airoha-en7523 ...: pin gpio16 already requested by 1faf0000.phy;
-+                               cannot claim for 1fbf0200.system-controller:pinctrl:528
-+    pinctrl-airoha-en7523 ...: error -EINVAL: pin-28 (...:pinctrl:528)
-+    airoha-xpon-phy 1faf0000.phy: error -EINVAL: failed to get TX disable GPIO
-+    airoha-xpon-phy 1faf0000.phy: probe with driver airoha-xpon-phy failed with error -22
-+
-+which leaves the whole xPON stack unprobed (/sys/class/xpon empty, OMCI
-+commands returning -ENODEV).
-+
-+Drop pin 28 from the group so that the PON-owned pads are muxed while
-+GPIO16 keeps its split ownership, exactly as described in
-+phy-airoha-xpon.c:
-+
-+    "PON pad routing belongs to pinctrl.  In particular GPIO16 is the
-+     board-level TX_DISABLE line on the EN751221 reference design while
-+     GPIO17..20 remain owned by the PON hardware."
-+
-+This mirrors the downstream fix (930-264: pon_pins { 16..20 } -> { 29..33 }).
-+The PON_MODE register bit written by airoha_pinmux_set_mux() is unchanged.
-+
-+--- a/drivers/pinctrl/airoha/pinctrl-en7523.c
-++++ b/drivers/pinctrl/airoha/pinctrl-en7523.c
-+@@ -330,7 +330,7 @@
-+ 	PINCTRL_PIN(41, "pcie_reset1"),
-+ };
-+ 
-+-static const int pon_pins[] = { 28, 29, 30, 31, 32, 33 };
-++static const int pon_pins[] = { 29, 30, 31, 32, 33 };
-+ static const int pon_tod_1pps_pins[] = { 21 };
-+ static const int gsw_tod_1pps_pins[] = { 21 };
-+ static const int sipo_pins[] = { 13, 38 };
-diff --git a/target/linux/airoha/patches-6.18/202-30-clk-en7523-add-reset-pulse-operation.patch b/target/linux/airoha/patches-6.18/202-30-clk-en7523-add-reset-pulse-operation.patch
-new file mode 100644
-index 0000000..91c5b62
---- /dev/null
-+++ b/target/linux/airoha/patches-6.18/202-30-clk-en7523-add-reset-pulse-operation.patch
-@@ -0,0 +1,66 @@
-+From: econet-42x6 port <local>
-+Subject: [PATCH] clk: en7523: add reset pulse operation
-+
-+Port of the downstream patch 930-117 (Sirherobrine23).  airoha_xpon_probe()
-+calls reset_control_reset() on its "mac" reset line (airoha_xpon.c:428,
-+priv->mac_reset from devm_reset_control_get_optional_exclusive(dev, "mac")):
-+
-+    ret = reset_control_reset(priv->mac_reset);
-+    if (ret) { dev_err(dev, "failed to reset xPON MAC: %d\n", ret); return ret; }
-+
-+reset_control_reset() returns -ENOTSUPP when the provider has no ->reset()
-+callback (drivers/reset/core.c:366) and the EN7523 SCU reset controller only
-+implemented assert/deassert/status, so every xPON probe failed with:
-+
-+    airoha-xpon 1fb60000.xmac: resetting GPON MAC before session start
-+    airoha-xpon 1fb60000.xmac: failed to reset xPON MAC: -524   (-ENOTSUPP)
-+    airoha-xpon 1fb60000.xmac: error -ENOTSUPP: error on register OMCI
-+    airoha-xpon 1fb60000.xmac: probe with driver airoha-xpon failed with error -524
-+
-+Add the atomic assert/delay/deassert pulse, using the same long-pulse id list
-+as the downstream patch (RST_NR_PER_BANK + {0,4,17}); every other reset,
-+including EN7523_XPON_MAC_RST (=41), gets the short 10-50us pulse.
-+The deterministic 'val' initialisation from the downstream patch is already
-+present in this kernel (u32 val = 0), so that hunk is intentionally dropped.
-+---
-+--- a/drivers/clk/clk-en7523.c
-++++ b/drivers/clk/clk-en7523.c
-+@@ -1055,6 +1055,30 @@
-+ 	return en7523_reset_update(rcdev, id, false);
-+ }
-+ 
-++static bool en7523_reset_needs_long_pulse(unsigned long id)
-++{
-++	return id == RST_NR_PER_BANK + 0 ||
-++	       id == RST_NR_PER_BANK + 4 ||
-++	       id == RST_NR_PER_BANK + 17;
-++}
-++
-++static int en7523_reset_reset(struct reset_controller_dev *rcdev,
-++			      unsigned long id)
-++{
-++	int err;
-++
-++	err = en7523_reset_assert(rcdev, id);
-++	if (err)
-++		return err;
-++
-++	if (en7523_reset_needs_long_pulse(id))
-++		usleep_range(5000, 6000);
-++	else
-++		usleep_range(10, 50);
-++
-++	return en7523_reset_deassert(rcdev, id);
-++}
-++
-+ static int en7523_reset_status(struct reset_controller_dev *rcdev,
-+ 			       unsigned long id)
-+ {
-+@@ -1086,6 +1110,7 @@
-+ static const struct reset_control_ops en7581_reset_ops = {
-+ 	.assert = en7523_reset_assert,
-+ 	.deassert = en7523_reset_deassert,
-++	.reset = en7523_reset_reset,
-+ 	.status = en7523_reset_status,
-+ };
-+ 
-diff --git a/target/linux/airoha/patches-6.18/930-01-net-dsa-mt7530-Add-EN7523-support.patch b/target/linux/airoha/patches-6.18/930-01-net-dsa-mt7530-Add-EN7523-support.patch
-new file mode 100644
-index 0000000..e565095
---- /dev/null
-+++ b/target/linux/airoha/patches-6.18/930-01-net-dsa-mt7530-Add-EN7523-support.patch
-@@ -0,0 +1,171 @@
-+From 4aad5feee061d5298a0c801168534fdf41b167a8 Mon Sep 17 00:00:00 2001
-+From: Matheus Sampaio Queiroga <srherobrine20@gmail.com>
-+Date: Thu, 8 Jan 2026 23:23:54 -0300
-+Subject: [PATCH] net: dsa: mt7530: Add EN7523 support
-+
-+Add Airoha EN7523 Switch support. This is based on Airoha EN7581 that is
-+based on Mediatek MT7988 Switch.
-+
-+Signed-off-by: Matheus Sampaio Queiroga <srherobrine20@gmail.com>
-+---
-+ drivers/net/dsa/mt7530-mmio.c |  1 +
-+ drivers/net/dsa/mt7530.c      | 25 +++++++++++++++++++++++--
-+ drivers/net/dsa/mt7530.h      | 34 +++++++++++++++++++++++++++++-----
-+ 3 files changed, 53 insertions(+), 7 deletions(-)
-+
-+diff --git a/drivers/net/dsa/mt7530-mmio.c b/drivers/net/dsa/mt7530-mmio.c
-+index 1065671bcd..8dd7379040 100644
-+--- a/drivers/net/dsa/mt7530-mmio.c
-++++ b/drivers/net/dsa/mt7530-mmio.c
-+@@ -11,6 +11,7 @@
-+ #include "mt7530.h"
-+ 
-+ static const struct of_device_id mt7988_of_match[] = {
-++	{ .compatible = "airoha,en7523-switch", .data = &mt753x_table[ID_EN7523], },
-+ 	{ .compatible = "airoha,an7583-switch", .data = &mt753x_table[ID_AN7583], },
-+ 	{ .compatible = "airoha,en7581-switch", .data = &mt753x_table[ID_EN7581], },
-+ 	{ .compatible = "econet,en7528-switch", .data = &mt753x_table[ID_EN7528], },
-+diff --git a/drivers/net/dsa/mt7530.c b/drivers/net/dsa/mt7530.c
-+index b2abb065d1..d6509b3c69 100644
-+--- a/drivers/net/dsa/mt7530.c
-++++ b/drivers/net/dsa/mt7530.c
-+@@ -1353,7 +1353,8 @@ mt753x_cpu_port_enable(struct dsa_switch *ds, int port)
-+ 	 * is affine to the inbound user port.
-+ 	 */
-+ 	if (priv->id == ID_MT7531 || priv->id == ID_MT7988 ||
-+-	    priv->id == ID_EN7581 || priv->id == ID_AN7583)
-++	    priv->id == ID_EN7581 || priv->id == ID_AN7583 ||
-++			priv->id == ID_EN7523)
-+ 		mt7530_set(priv, MT7531_CFC, MT7531_CPU_PMAP(BIT(port)));
-+ 
-+ 	/* CPU port gets connected to all user ports of
-+@@ -2688,7 +2689,7 @@ mt7531_setup_common(struct dsa_switch *ds)
-+ 	mt7530_set(priv, MT753X_AGC, LOCAL_EN);
-+ 
-+ 	/* Enable Special Tag for rx frames */
-+-	if (priv->id == ID_EN7581 || priv->id == ID_AN7583)
-++	if (priv->id == ID_EN7581 || priv->id == ID_AN7583 || priv->id == ID_EN7523)
-+ 		mt7530_write(priv, MT753X_CPORT_SPTAG_CFG,
-+ 			     CPORT_SW2FE_STAG_EN | CPORT_FE2SW_STAG_EN);
-+ 
-+@@ -3383,6 +3384,16 @@ static int mt7988_setup(struct dsa_switch *ds)
-+ 			   AN7583_CSR_PHY_CORE_REG_CLK_SEL |
-+ 			   FIELD_PREP(AN7583_CSR_ETHER_AFE_PWD, 0));
-+ 
-++	if (priv->id == ID_EN7523) {
-++		mt7530_set(priv, MT753X_PMCR_P(6), MT7530_RXCRC_EN |
-++			   PMCR_IFG_XMIT(1) |
-++			   PMCR_MAC_MODE |
-++			   PMCR_BACKOFF_EN |
-++			   PMCR_BACKPR_EN);
-++		mt7530_set(priv, MT7530_DBGGCR, CPORT_RXG_BUSY);
-++		mt7530_write(priv, MT7530_CKGCR, LPI_TXIDLE_THD(0xFF));
-++	}
-++
-+ 	/* Reset the switch PHYs */
-+ 	mt7530_write(priv, MT7530_SYS_CTRL, SYS_CTRL_PHY_RST);
-+ 
-+@@ -3502,6 +3513,16 @@ const struct mt753x_info mt753x_table[] = {
-+ 		.phy_write_c45 = mt7531_ind_c45_phy_write,
-+ 		.mac_port_get_caps = en7581_mac_port_get_caps,
-+ 	},
-++	[ID_EN7523] = {
-++		.id = ID_EN7523,
-++		.pcs_ops = &mt7530_pcs_ops,
-++		.sw_setup = mt7988_setup,
-++		.phy_read_c22 = mt7531_ind_c22_phy_read,
-++		.phy_write_c22 = mt7531_ind_c22_phy_write,
-++		.phy_read_c45 = mt7531_ind_c45_phy_read,
-++		.phy_write_c45 = mt7531_ind_c45_phy_write,
-++		.mac_port_get_caps = en7581_mac_port_get_caps,
-++	},
-+ 	[ID_EN7528] = {
-+ 		.id = ID_EN7528,
-+ 		.pcs_ops = &mt7530_pcs_ops,
-+diff --git a/drivers/net/dsa/mt7530.h b/drivers/net/dsa/mt7530.h
-+index ca665f87f1..23de51fff8 100644
-+--- a/drivers/net/dsa/mt7530.h
-++++ b/drivers/net/dsa/mt7530.h
-+@@ -22,6 +22,7 @@ enum mt753x_id {
-+ 	ID_EN7581 = 4,
-+ 	ID_AN7583 = 5,
-+ 	ID_EN7528 = 6,
-++	ID_EN7523 = 7,
-+ };
-+ 
-+ #define	NUM_TRGMII_CTRL			5
-+@@ -69,32 +70,37 @@ enum mt753x_id {
-+ #define MT753X_MIRROR_REG(id)		((id == ID_MT7531 || \
-+ 					  id == ID_MT7988 || \
-+ 					  id == ID_EN7581 || \
-+-					  id == ID_AN7583) ? \
-++					  id == ID_AN7583 || \
-++					  id == ID_EN7523) ? \
-+ 					 MT7531_CFC : MT753X_MFC)
-+ 
-+ #define MT753X_MIRROR_EN(id)		((id == ID_MT7531 || \
-+ 					  id == ID_MT7988 || \
-+-					  id == ID_EN7581) ? \
-++					  id == ID_EN7581 || \
-++					  id == ID_EN7523) ? \
-+ 					 MT7531_MIRROR_EN : MT7530_MIRROR_EN)
-+ 
-+ #define MT753X_MIRROR_PORT_MASK(id)	((id == ID_MT7531 || \
-+ 					  id == ID_MT7988 || \
-+ 					  id == ID_EN7581 || \
-+-					  id == ID_AN7583) ? \
-++					  id == ID_AN7583 || \
-++					  id == ID_EN7523) ? \
-+ 					 MT7531_MIRROR_PORT_MASK : \
-+ 					 MT7530_MIRROR_PORT_MASK)
-+ 
-+ #define MT753X_MIRROR_PORT_GET(id, val)	((id == ID_MT7531 || \
-+ 					  id == ID_MT7988 || \
-+ 					  id == ID_EN7581 || \
-+-					  id == ID_AN7583) ? \
-++					  id == ID_AN7583 || \
-++					  id == ID_EN7523) ? \
-+ 					 MT7531_MIRROR_PORT_GET(val) : \
-+ 					 MT7530_MIRROR_PORT_GET(val))
-+ 
-+ #define MT753X_MIRROR_PORT_SET(id, val)	((id == ID_MT7531 || \
-+ 					  id == ID_MT7988 || \
-+ 					  id == ID_EN7581 || \
-+-					  id == ID_AN7583) ? \
-++					  id == ID_AN7583 || \
-++					  id == ID_EN7523) ? \
-+ 					 MT7531_MIRROR_PORT_SET(val) : \
-+ 					 MT7530_MIRROR_PORT_SET(val))
-+ 
-+@@ -348,6 +354,8 @@ enum mt7530_vlan_port_acc_frm {
-+ 
-+ /* Register for port MAC control register */
-+ #define MT753X_PMCR_P(x)		(0x3000 + ((x) * 0x100))
-++#define  MT7530_TXCRC_EN		BIT(26)
-++#define  MT7530_RXCRC_EN		BIT(25)
-+ #define  PMCR_IFG_XMIT_MASK		GENMASK(19, 18)
-+ #define  PMCR_IFG_XMIT(x)		FIELD_PREP(PMCR_IFG_XMIT_MASK, x)
-+ #define  PMCR_EXT_PHY			BIT(17)
-+@@ -418,6 +426,22 @@ enum mt7530_vlan_port_acc_frm {
-+ #define MT7531_DBG_CNT(x)		(0x3018 + (x) * 0x100)
-+ #define  MT7531_DIS_CLR			BIT(31)
-+ 
-++#define MT7530_DBGGCR			0x30ec
-++#define  TXFC_LPICHK			BIT(5)
-++#define  LPDET_RDYFIX			BIT(4)
-++#define  PSON_RDYFIX			BIT(3)
-++#define  PSOFF_RDYFIX			BIT(2)
-++#define  CPORT_RXG_BUSY			BIT(1)
-++#define  TX_LKOFF_ENDCHK		BIT(0)
-++
-++#define MT7530_CKGCR			0x30f0
-++#define  LPI_TXIDLE_THD_MASK		GENMASK(15, 8)
-++#define  LPI_TXIDLE_THD(x)		FIELD_PREP(LPI_TXIDLE_THD_MASK, x)
-++#define  CKG_TXIDLE			BIT(5)
-++#define  CKG_RXLPI			BIT(4)
-++#define  CKG_LNKDN_PORT			BIT(1)
-++#define  CKG_LNKDN_GLB			BIT(0)
-++
-+ #define MT7530_GMACCR			0x30e0
-+ #define  MAX_RX_JUMBO(x)		((x) << 2)
-+ #define  MAX_RX_JUMBO_MASK		GENMASK(5, 2)
-diff --git a/target/linux/airoha/patches-6.18/930-02-net-dsa-mt7530-Enable-LED-controller-for-EN7523.patch b/target/linux/airoha/patches-6.18/930-02-net-dsa-mt7530-Enable-LED-controller-for-EN7523.patch
-new file mode 100644
-index 0000000..5a11a24
---- /dev/null
-+++ b/target/linux/airoha/patches-6.18/930-02-net-dsa-mt7530-Enable-LED-controller-for-EN7523.patch
-@@ -0,0 +1,84 @@
-+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-+From: EN7523 port <noreply@localhost>
-+Date: Mon, 1 Sep 2026 12:00:00 +0000
-+Subject: [PATCH] net: dsa: mt7530: Configure PHY LED mode for EN7523
-+
-+Configure MediaTek GPHY LED registers (MMD VEND2 0x24-0x27) after
-+PHY reset on EN7523. The PHY reset clears the bootloader LED config.
-+LED0: on when link up, LED0 blink: TX/RX activity at all speeds.
-+Use indirect switch register access (mt7531_ind_c45_phy_write) since
-+EN7523 PHYs are accessed through the switch, not external MDIO.
-+Also restore SCU GPIO_2ND_I2C_MODE after switch reset as safety net.
-+
-+Signed-off-by: EN7523 port <noreply@localhost>
-+
-+--- a/drivers/net/dsa/mt7530.c
-++++ b/drivers/net/dsa/mt7530.c
-+@@ -3232,6 +3232,22 @@
-+ 	reset_control_deassert(priv->rstc);
-+ 	usleep_range(20, 50);
-+ 
-++	/* Restore SCU GPIO_2ND_I2C_MODE (0x0210) after switch reset.
-++	 * The bootloader sets this to 0x2a8 for PHY LED mode on LAN LED pins.
-++	 * The switch reset doesn't actually clear it, but restore as safety net.
-++	 */
-++	if (priv->id == ID_EN7523) {
-++		struct regmap *scu = syscon_regmap_lookup_by_compatible("airoha,en7523-scu");
-++		if (!IS_ERR(scu)) {
-++			u32 val;
-++			regmap_read(scu, 0x0210, &val);
-++			if (val != 0x2a8) {
-++				regmap_write(scu, 0x0210, 0x2a8);
-++				dev_info(priv->dev, "EN7523: SCU 0x0210 restored 0x%x->0x2a8\n", val);
-++			}
-++		}
-++	}
-++
-+ 	/* AN7583 require additional tweak to CONN_CFG */
-+ 	if (priv->id == ID_AN7583)
-+ 		mt7530_rmw(priv, AN7583_GEPHY_CONN_CFG,
-+@@ -3255,6 +3271,44 @@
-+ 	/* Reset the switch PHYs */
-+ 	mt7530_write(priv, MT7530_SYS_CTRL, SYS_CTRL_PHY_RST);
-+ 
-++	/* Configure PHY LED mode for EN7523 internal PHYs.
-++	 * The PHY reset clears the LED configuration. The PHYs (MDIO 9-12)
-++	 * use MediaTek GPHY LED registers in MMD VEND2:
-++	 *   0x24 = LED0_ON_CTRL, 0x25 = LED0_BLINK_CTRL
-++	 *   0x26 = LED1_ON_CTRL, 0x27 = LED1_BLINK_CTRL
-++	 * LED0: on when link is up (any speed), active-low polarity
-++	 * LED0 blink: TX/RX activity at all speeds
-++	 * Bit 14 = polarity, Bit 15 = enable
-++	 * Use mt7531_ind_c45_phy_write (indirect switch register access)
-++	 * because the EN7523 PHYs are accessed through the switch, not the
-++	 * external MDIO bus.
-++	 */
-++	if (priv->id == ID_EN7523) {
-++		int i;
-++		u16 led0_on = BIT(0) | BIT(1) | BIT(2) | BIT(14) | BIT(15);
-++		u16 led0_blink = BIT(0) | BIT(1) | BIT(2) | BIT(3) | BIT(4) | BIT(5);
-++		u16 led1_on = BIT(14) | BIT(15);
-++		u16 led1_blink = 0;
-++
-++		for (i = 9; i <= 12; i++) {
-++			mt7531_ind_c45_phy_write(priv, i, MDIO_MMD_VEND2, 0x24, led0_on);
-++			mt7531_ind_c45_phy_write(priv, i, MDIO_MMD_VEND2, 0x25, led0_blink);
-++			mt7531_ind_c45_phy_write(priv, i, MDIO_MMD_VEND2, 0x26, led1_on);
-++			mt7531_ind_c45_phy_write(priv, i, MDIO_MMD_VEND2, 0x27, led1_blink);
-++		}
-++		/* Debug: read back LED registers for PHY 9 */
-++		{
-++			int r0, r1, r2, r3;
-++			r0 = mt7531_ind_c45_phy_read(priv, 9, MDIO_MMD_VEND2, 0x24);
-++			r1 = mt7531_ind_c45_phy_read(priv, 9, MDIO_MMD_VEND2, 0x25);
-++			r2 = mt7531_ind_c45_phy_read(priv, 9, MDIO_MMD_VEND2, 0x26);
-++			r3 = mt7531_ind_c45_phy_read(priv, 9, MDIO_MMD_VEND2, 0x27);
-++			dev_info(priv->dev, "EN7523: PHY9 LED readback: 0x24=0x%x 0x25=0x%x 0x26=0x%x 0x27=0x%x\n",
-++				 r0, r1, r2, r3);
-++		}
-++		dev_info(priv->dev, "EN7523: PHY LED mode configured\n");
-++	}
-++
-+ 	return mt7531_setup_common(ds);
-+ }
-+ 
-diff --git a/target/linux/airoha/patches-6.18/930-03-i2c-mt7621-add-EN7523-compatible.patch b/target/linux/airoha/patches-6.18/930-03-i2c-mt7621-add-EN7523-compatible.patch
-new file mode 100644
-index 0000000..7fac76a
---- /dev/null
-+++ b/target/linux/airoha/patches-6.18/930-03-i2c-mt7621-add-EN7523-compatible.patch
-@@ -0,0 +1,21 @@
-+Subject: [PATCH] i2c: mt7621: add compatible for Airoha EN7523 SoC
-+
-+The Airoha/EcoNet EN7523 SIF I2C controller shares the same register
-+layout and lack of SCL stretch as Airoha AN7581 (i2c_an7581_data).
-+Add the "airoha,en7523-i2c" OF match entry.
-+
-+Based on prior EN7523 I2C enablement by Matheus Sampaio Queiroga
-+<srherobrine20@gmail.com> (Sirherobrine23/airoha_kernel e42eada9caac).
-+
-+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
-+---
-+--- a/drivers/i2c/busses/i2c-mt7621.c	2026-12-20 12:59:15.511077292 +0700
-++++ b/drivers/i2c/busses/i2c-mt7621.c	2026-12-20 12:59:15.511144035 +0700
-+@@ -293,6 +293,7 @@
-+ 
-+ static const struct of_device_id i2c_mtk_dt_ids[] = {
-+ 	{ .compatible = "mediatek,mt7621-i2c", .data = &i2c_mt7621_data },
-++	{ .compatible = "airoha,en7523-i2c", .data = &i2c_an7581_data },
-+ 	{ .compatible = "airoha,an7581-i2c", .data = &i2c_an7581_data },
-+ 	{ .compatible = "airoha,an7589-i2c", .data = &i2c_an7589_data },
-+ 	{ /* sentinel */ }
 diff --git a/target/linux/airoha/patches-6.18/930-04-net-airoha-allocate-GDM-ports-before-QDMA-hw-init.patch b/target/linux/airoha/patches-6.18/930-04-net-airoha-allocate-GDM-ports-before-QDMA-hw-init.patch
 new file mode 100644
 index 0000000..bc1e1e3
