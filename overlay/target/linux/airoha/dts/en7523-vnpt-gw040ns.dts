@@ -310,6 +310,12 @@
 			color = <LED_COLOR_ID_GREEN>;
 			gpios = <&en7523_pinctrl 10 GPIO_ACTIVE_LOW>; /* 7529_62led.conf #64, dsl_gpio=0a */
 		};
+
+		led_wifi: led-wifi {
+			function = LED_FUNCTION_WLAN;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&en7523_pinctrl 26 GPIO_ACTIVE_LOW>; /* 7529_62led.conf Wi-Fi */
+		};
 	};
 
 	/* Hardware buttons verified from live GW040-NS /proc/tc3162/led_def & 7529_62led.conf */

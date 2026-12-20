@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Non-destructive /overlay fallback for VNPT iGate GW040-NS.
+# If JFFS2 rootfs_data fails to mount (e.g. -EBADMSG / I/O error after a
+# sudden power loss), NEVER erase the user's flash config automatically.
+# Instead, fall back to OpenWrt's temporary RAM overlay (tmpfs) so LAN
+# (192.168.1.1), DHCP, SSH, LuCI and Wi-Fi still come up cleanly while
+# leaving mtd6 (rootfs_data) untouched for inspection or manual recovery.
+
+gw040ns_overlay_guard() {
+	grep -q ' /overlay ' /proc/mounts && return 0
+
+	echo "gw040ns-overlay-guard: /overlay failed to mount; preserving rootfs_data untouched and falling back to RAM overlay" > /dev/kmsg
+	if type ramoverlay >/dev/null 2>&1; then
+		ramoverlay
+	else
+		mount -t tmpfs -o noatime,mode=0755 tmpfs /overlay 2>/dev/null || true
+	fi
+	touch /tmp/.gw040ns-overlay-fallback
+}
+
+[ "$INITRAMFS" = "1" ] || boot_hook_add preinit_mount_root gw040ns_overlay_guard

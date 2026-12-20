@@ -1,0 +1,147 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Boot-safe O5 GPON activation with crash-sentinel + 5-LED status monitor
+# for VNPT iGate GW040-NS.
+
+PARAM="/sys/module/phy_airoha_xpon/parameters/en7523_allow_ext_preamble"
+BOB_DIAG="/sys/kernel/debug/0-0070/diag"
+SAFE_FLAG="/etc/gw040ns-gpon-safe-mode"
+SENTINEL="/etc/gw040ns-gpon-pending"
+
+LED_POWER="/sys/class/leds/green:power"
+LED_PON="/sys/class/leds/green:pon"
+LED_LOS="/sys/class/leds/red:los"
+LED_INET="/sys/class/leds/green:wan-online"
+LED_WIFI="/sys/class/leds/green:wlan"
+
+led_solid() {
+	[ -d "$1" ] || return
+	echo none > "$1/trigger" 2>/dev/null
+	echo "$2" > "$1/brightness" 2>/dev/null
+}
+
+led_blink() {
+	[ -d "$1" ] || return
+	echo timer > "$1/trigger" 2>/dev/null
+	echo "$2" > "$1/delay_on" 2>/dev/null
+	echo "$3" > "$1/delay_off" 2>/dev/null
+}
+
+safe_mode=0
+
+activate_gpon_safely() {
+	[ -e "$PARAM" ] || return 0
+	[ "$(cat "$PARAM" 2>/dev/null)" = "Y" ] && return 0
+
+	if [ -f /tmp/.gw040ns-overlay-fallback ]; then
+		logger -t gw040ns-gpon "Running on temporary RAM overlay (rootfs_data preserved untouched); entering GPON safe mode"
+		safe_mode=1
+		return 0
+	fi
+
+	if [ -f "$SAFE_FLAG" ]; then
+		logger -t gw040ns-gpon "Safe mode flag present ($SAFE_FLAG); keeping 0x0408 disabled"
+		safe_mode=1
+		return 0
+	fi
+
+	if [ -f "$SENTINEL" ]; then
+		logger -t gw040ns-gpon "Crash sentinel found ($SENTINEL) from previous boot; entering GPON safe mode"
+		safe_mode=1
+		return 0
+	fi
+
+	# Wait up to 20s for EN7571 calibration & OMCI daemon to settle
+	local tries=0
+	while [ "$tries" -lt 10 ]; do
+		if [ -r "$BOB_DIAG" ]; then
+			grep -q 'ready:.*1.*tx_fault=0' "$BOB_DIAG" 2>/dev/null && break
+		fi
+		tries=$((tries + 1))
+		sleep 2
+	done
+
+	if [ -r "$BOB_DIAG" ] && ! grep -q 'ready:.*1.*tx_fault=0' "$BOB_DIAG" 2>/dev/null; then
+		logger -t gw040ns-gpon "EN7571 not ready or tx_fault=1; keeping 0x0408 disabled"
+		safe_mode=1
+		return 0
+	fi
+
+	# Verify a non-empty GPON serial is configured before enabling O3/O5
+	local sn
+	sn=$(omcictl status 2>/dev/null | awk '/^serial:/{print $2}')
+	if [ -z "$sn" ] || [ "$sn" = "000000000000" ]; then
+		logger -t gw040ns-gpon "No valid GPON serial configured; keeping 0x0408 disabled"
+		safe_mode=1
+		return 0
+	fi
+
+	# Write crash-sentinel before touching 0x0408; clear after 15s of healthy uptime
+	echo "pending" > "$SENTINEL"
+	sync
+	echo 1 > "$PARAM" 2>/dev/null
+	logger -t gw040ns-gpon "Enabled en7523_allow_ext_preamble=1 (crash-sentinel armed)"
+	sleep 15
+	rm -f "$SENTINEL"
+	sync
+	logger -t gw040ns-gpon "GPON activation healthy; crash-sentinel cleared"
+}
+
+update_leds() {
+	local st="" op="" rx_nw="" tx_fault=0 inet_up=0 wifi_up=0
+
+	if [ -r "$BOB_DIAG" ] && grep -q 'tx_fault=1' "$BOB_DIAG" 2>/dev/null; then
+		tx_fault=1
+	fi
+
+	local omci_out
+	omci_out=$(omcictl status 2>/dev/null)
+	st=$(echo "$omci_out" | awk '/^state:/{print $2}')
+	op=$(echo "$omci_out" | awk '/^agent-operational:/{print $2}')
+	rx_nw=$(echo "$omci_out" | awk '/^bosa-rx-power-nw:/{print $2}')
+
+	# Power LED
+	if [ "$safe_mode" = "1" ]; then
+		led_blink "$LED_POWER" 500 500
+	else
+		led_solid "$LED_POWER" 1
+	fi
+
+	# LOS LED (red): fast blink on TX fault/safe-mode, solid on LOS, off when healthy
+	if [ "$tx_fault" = "1" ] || [ "$safe_mode" = "1" ]; then
+		led_blink "$LED_LOS" 150 150
+	elif [ -n "$rx_nw" ] && [ "$rx_nw" -lt 1000 ] 2>/dev/null; then
+		led_solid "$LED_LOS" 1
+	else
+		led_solid "$LED_LOS" 0
+	fi
+
+	# PON LED (green): solid in O5+OMCI, blink in O3/O4, off otherwise
+	if [ "$st" = "5" ] && [ "$op" = "1" ]; then
+		led_solid "$LED_PON" 1
+	elif [ "$st" = "3" ] || [ "$st" = "4" ] || [ "$st" = "5" ]; then
+		led_blink "$LED_PON" 250 250
+	else
+		led_solid "$LED_PON" 0
+	fi
+
+	# Internet LED (green): solid when pppoe-wan has global IPv4 or IPv6
+	if ip addr show dev pppoe-wan 2>/dev/null | grep -q 'inet.*scope global'; then
+		inet_up=1
+	fi
+	led_solid "$LED_INET" "$inet_up"
+
+	# Wi-Fi LED (green): solid when phy0-ap0 or phy1-ap0 is UP
+	if ip link show dev phy1-ap0 2>/dev/null | grep -q 'state UP' || \
+	   ip link show dev phy0-ap0 2>/dev/null | grep -q 'state UP'; then
+		wifi_up=1
+	fi
+	led_solid "$LED_WIFI" "$wifi_up"
+}
+
+activate_gpon_safely
+
+while true; do
+	update_leds
+	sleep 3
+done
