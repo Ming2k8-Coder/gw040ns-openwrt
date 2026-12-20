@@ -1,0 +1,55 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# v1.3.0-exp1: invariants of the experimental EN7523 PPE offload (950-40).
+# HW NAT must be off by default, never persistent across boot, upstream only.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+B=overlay/target/linux/airoha/en7523/base-files
+P=overlay/target/linux/airoha/patches-6.18/950-40-airoha-ppe-en7523-host-offload-gpon-gem-tcont.patch
+
+# 1. Kernel defaults: master switch off, upstream-only direction parameter
+grep -q '^+static bool en7523_hw_offload;$' "$P"
+grep -q '^+static unsigned int en7523_gpon_dir = 1;$' "$P"
+grep -q '^+	if (v & ~1U)$' "$P"
+# 2. Downstream impossible: LAN ingress allow-list in replace()
+grep -q 'airoha_eth_netdev_is_lan_gdm(eth, ndev)' "$P"
+# 3. No binding without O5 / carrier; flush on link loss
+grep -q 'return -ENETDOWN;' "$P"
+grep -q 'if (was_up && !new_state.link)' "$P"
+# 4. 64-byte FOE stride pinned
+grep -q 'PPE_ENTRY_SIZE == 80' "$P"
+grep -q 'static_assert(PPE_ENTRY_SIZE == 64);' "$P"
+# 5. 950-40 must not touch optical / PLOAM / OMCI sources
+! grep -qE '^\+\+\+ b/drivers/net/ethernet/airoha/airoha_(xpon|ploam|gpon_omci)\.c' "$P"
+
+# 6. Userspace: no persistent enable, forced off at every boot before firewall
+! grep -qE "option (enabled|gpon_downstream)" "$B/etc/config/gw040ns_accel"
+grep -q '^START=18$' "$B/etc/init.d/gw040ns-accel"
+grep -q 'gw040ns-accel apply boot' "$B/etc/init.d/gw040ns-accel"
+! grep -q 'uget enabled' "$B/usr/sbin/gw040ns-accel"
+grep -q 'wparam en7523_gpon_dir 1' "$B/usr/sbin/gw040ns-accel"
+! grep -q 'en7523_gpon_dir [23]' "$B/usr/sbin/gw040ns-accel"
+sh -n "$B/usr/sbin/gw040ns-accel"
+
+# 7. Sandbox: "apply boot" forces the kernel switch and firewall offload off
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/params" "$T/bin"
+echo Y > "$T/params/en7523_hw_offload"
+echo 1 > "$T/fw_hw"
+cat > "$T/bin/uci" <<'UCI'
+#!/bin/sh
+[ "$1" = -q ] && shift
+case "$1" in
+	get) case "$2" in *flow_offloading_hw) cat "$FW";; *) echo 1;; esac ;;
+	set) case "$2" in *flow_offloading_hw=*) echo "${2#*=}" > "$FW";; esac ;;
+esac
+UCI
+printf '#!/bin/sh\nexit 0\n' > "$T/bin/logger"
+chmod +x "$T/bin/uci" "$T/bin/logger"
+sed "s#^PARAMS=.*#PARAMS=$T/params#" "$B/usr/sbin/gw040ns-accel" > "$T/accel"
+FW="$T/fw_hw" PATH="$T/bin:$PATH" sh "$T/accel" apply boot >/dev/null
+[ "$(cat "$T/params/en7523_hw_offload")" = 0 ]
+[ "$(cat "$T/fw_hw")" = 0 ]
+
+echo "[PASS] EN7523 HW NAT: default off, non-persistent, upstream-only, O5-gated, 64-byte FOE, optical code untouched"
