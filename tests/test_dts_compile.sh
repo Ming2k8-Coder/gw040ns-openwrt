@@ -65,11 +65,18 @@ EOF
 #define LED_FUNCTION_POWER "power"
 #define LED_FUNCTION_WAN_ONLINE "wan-online"
 EOF
-	cat > "$INC_DIR/dt-bindings/interrupt-controller/arm-gic.h" <<'EOF'
-#define GIC_SPI 0
-#define GIC_PPI 1
+	cat > "$INC_DIR/dt-bindings/interrupt-controller/irq.h" <<'EOF'
+#define IRQ_TYPE_NONE 0
+#define IRQ_TYPE_EDGE_RISING 1
+#define IRQ_TYPE_EDGE_FALLING 2
+#define IRQ_TYPE_EDGE_BOTH 3
 #define IRQ_TYPE_LEVEL_HIGH 4
 #define IRQ_TYPE_LEVEL_LOW 8
+EOF
+	cat > "$INC_DIR/dt-bindings/interrupt-controller/arm-gic.h" <<'EOF'
+#include <dt-bindings/interrupt-controller/irq.h>
+#define GIC_SPI 0
+#define GIC_PPI 1
 #define GIC_CPU_MASK_SIMPLE(num) (((1 << (num)) - 1) << 8)
 EOF
 fi
