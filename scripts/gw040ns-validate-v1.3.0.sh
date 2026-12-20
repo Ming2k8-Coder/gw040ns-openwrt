@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# One-shot hardware validation script for VNPT iGate GW040-NS (v1.3.0-gw040ns)
+# One-shot hardware validation script for VNPT iGate GW040-NS (v1.3.0-exp1-gw040ns)
 # Checks GPON O5, OMCI, optical safety, WAN BQL, TX/RX dataplane counters,
 # SMP IRQ balance, firewall flow offloading, DSA bridge offload, and MTD safety.
 
@@ -15,7 +15,7 @@ note() { warn=$((warn + 1)); printf "[WARN] %s\n" "$1"; }
 bad()  { fail=$((fail + 1)); printf "[FAIL] %s\n" "$1"; }
 
 echo "================================================================"
-echo " VNPT iGate GW040-NS — v1.3.0 Hardware Validation Report"
+echo " VNPT iGate GW040-NS — v1.3.0-exp1 Hardware Validation Report"
 echo " Kernel: $(uname -r) | Date: $(date)"
 echo "================================================================"
 
@@ -83,7 +83,8 @@ echo "--- 4. SMP IRQ Distribution & Firewall Flow Offload ---"
 grep -E 'airoha_eth\.0|airoha_eth\.4|mt7915e|xpon-mac' /proc/interrupts 2>/dev/null | sed 's/^/  /'
 fw_sw=$(uci -q get firewall.@defaults[0].flow_offloading || echo 0)
 fw_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw || echo 0)
-accel_en=$(uci -q get gw040ns_accel.main.enabled || echo 0)
+accel_p=$(cat /sys/module/airoha_eth/parameters/en7523_hw_offload 2>/dev/null || echo N)
+case "$accel_p" in Y|1) accel_en=1 ;; *) accel_en=0 ;; esac
 if [ "$accel_en" = "1" ]; then
 	[ "$fw_sw" = "1" ] && [ "$fw_hw" = "1" ] && \
 		ok "Experimental EN7523 PPE offload enabled (sw=1 hw=1)" || \

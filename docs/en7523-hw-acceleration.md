@@ -20,8 +20,8 @@ Nothing about the new datapath is **[HW]** yet.
 
 ## 1. Evidence base
 
-All stock evidence comes from the device's own rootfs (`mtd3`, squashfs at offset 0)
-in `gw040ns-dump-complete/`. The same files appear byte-identical in two other
+All stock evidence comes from the device's own rootfs (`mtd3`, squashfs at offset 0),
+read from a private backup that is not published. The same files appear byte-identical in two other
 EN7523 stock images (`42x6`, `G040E5`).
 
 | Item | Value |
@@ -187,9 +187,9 @@ safe (LAN). Nothing new was found to justify touching GPON TX.
 |---|---|---|---|---|
 | Software flow offload (nftables) | on | on | on (fallback) | [HW] |
 | PPE IPv4 TCP/UDP NAPT, LAN→GPON | — | off | yes (GEM/T-CONT from OMCI service) | [STOCK-RE]+[SRC], **not HW** |
-| PPE IPv4 TCP/UDP, GPON→LAN | — | off | **opt-in** (`gpon_downstream=1`), see §9 | [SRC], **not HW** |
+| PPE IPv4 TCP/UDP, GPON→LAN | — | off | **not supported** (ingress allow-list), see §9 | design |
 | PPE IPv6 5-tuple route | — | off | opt-in (`ipv6_tcp/udp`) | [SRC], **not HW** |
-| PPPoE / single 802.1Q on WAN | sw | sw | yes (PPE VLAN/PPPoE insert) | [SRC], **not HW** |
+| PPPoE / single 802.1Q on WAN, upstream | sw | sw | yes (PPE VLAN/PPPoE insert, PCP 0) | [SRC]+[INFERRED], **not HW** |
 | VLAN whose GEM depends on 802.1p | sw | sw | **always sw** (refused) | design |
 | QinQ / DS-Lite / 6RD | sw | sw | sw | — |
 | Wi-Fi↔GPON (WED/NPU) | sw | sw | sw | blocker §4 |
@@ -220,15 +220,22 @@ safe (LAN). Nothing new was found to justify touching GPON TX.
   - The lock order is always `ppe_lock → xpon_service_lock`. The service path
     only calls `schedule_work()`.
   - The work item drops `ppe_lock` every 256 entries.
-- **Direction mask** `airoha_eth.en7523_gpon_dir` (1 = upstream, 2 = downstream).
-  The default is 1, so downstream is opt-in. A bound GPON→LAN entry is
-  forwarded by the PPE without passing the CPU RX path, which means it skips
-  the per-GEM VLAN filtering of `950-30`.
+- **Upstream only.** `airoha_ppe_flow_offload_replace()` accepts a flow only when
+  its ingress device is an airoha LAN GDM port, either directly or through a DSA
+  user port. Everything else stays on the CPU path: GPON→LAN, PPPoE or VLAN over
+  the WAN, Wi-Fi, and an unknown or missing ingress. This keeps the per-GEM VLAN
+  isolation of `950-30`.
+  `airoha_eth.en7523_gpon_dir` accepts only `0` and `1`; writing `2` returns `-EINVAL`.
+- **No O5, no binding.** A GPON-egress bind is refused without carrier. Leaving
+  O5 queues the same flush as an OMCI service change.
+- **Safe rewrite.** On EN7523, committing over a bound entry first sets it to
+  INVALID (`wmb()`) and then writes the new data. The flush walks the table twice
+  so that a hardware `ib1` write-back cannot leave an entry bound.
   The flow-kind mask `airoha_eth.en7523_offload` is unchanged.
 - **Telemetry** in `debugfs ppe/en7523_accel`:
   - state: `ready`, `bound`, `bound_gpon_upstream`
   - refusals: `replace_gated`, `commit_gated`, `gpon_lookup_miss`,
-    `gpon_pcp_reject`, `gpon_dir_reject`
+    `gpon_pcp_reject`, `gpon_dir_reject`, `ingress_reject`
   - revalidation: `gpon_revalidate_update`, `gpon_revalidate_drop`
   - flushes: `flush_runs`, `flushed_entries`
 
@@ -242,7 +249,9 @@ extended-preamble gate, and the dual-slot layout.
 
 ```sh
 gw040ns-accel status          # switches, PPE state, counters
-gw040ns-accel enable          # UCI enabled=1, kernel switch, firewall flow_offloading_hw=1, fw reload
+gw040ns-accel preflight       # O5, OMCI, optical alarms, VLAN 802.1p mapping check
+gw040ns-accel enable          # this boot only: pre-checks, kernel switch, flow_offloading_hw=1, fw reload
+                              # (rolls back by itself if fw4 rejects the offload flowtable)
 gw040ns-accel validate        # PASS/WARN/FAIL report (run after some WAN traffic)
 gw040ns-accel disable         # immediate: unbind HW flows, flow_offloading_hw=0, fw reload
 ```
@@ -262,16 +271,18 @@ LuCI: **Network → Hardware Acceleration**.
 
 **Rollback levels:**
 
-1. `gw040ns-accel disable` — runtime, no reboot. The PPE stays in pass-through
-   until reboot.
-2. `uci set gw040ns_accel.main.enabled=0; uci commit; reboot` — the exact v1.2.0
-   datapath. The PPE is never initialised.
+1. `gw040ns-accel disable`: runtime, no reboot. The PPE stays in pass-through
+   until the next reboot.
+2. Reboot, or a power loss or crash: HW NAT is **always off after boot**. The
+   exact v1.2.0 datapath is back and the PPE is not initialised. There is no
+   persistent "enabled" option at all.
 3. `sysupgrade` back to the v1.2.0 image (Slot B).
-4. `gw040ns-bootflag stock && reboot` — VNPT stock firmware (Slot A).
+4. `gw040ns-bootflag stock && reboot`: VNPT stock firmware (Slot A).
 
-At boot, `/etc/init.d/gw040ns-accel` (START=18, before the firewall) forces
-`flow_offloading_hw=0` whenever acceleration is disabled. A stale firewall
-setting therefore cannot ask for offload on a kernel that refuses it.
+At every boot, `/etc/init.d/gw040ns-accel` (S18, before the firewall at S19)
+writes `en7523_hw_offload=0` and resets `flow_offloading_hw=0` if a previous
+runtime enable left it at 1. Failsafe mode runs neither script. The kernel
+default is off, so LAN, SSH, LuCI and failsafe keep the v1.2.0 behaviour.
 
 ---
 
@@ -283,16 +294,52 @@ setting therefore cannot ask for offload on a kernel that refuses it.
 - Firewall semantics and traffic shaping are the same as for software flow
   offload: offloaded flows bypass egress qdiscs (as in v1.2.0 with
   `flow_offloading=1`).
-- After a runtime disable or an OMCI service change, existing flows stay on the
-  software path until they expire. They are not rebound to hardware.
+- After an OMCI service change or an O5 loss, unbound flows are rebound only
+  when the PPE reports them to the CPU again. Each rebind is revalidated against
+  the current service table. After a runtime disable, nothing is rebound.
+- **802.1p:** the PPE inserts the WAN VLAN tag with PCP 0. `gw040ns-accel enable`
+  refuses to switch on if any VLAN device has a non-zero egress priority mapping.
+- PPPoE over GPON stores the GEM in `l2.etype` and relies on IB1.PPPOE for the
+  PPPoE header, as the DSA path does. This is copied from stock and has not been
+  validated on hardware.
 - Per-flow hardware byte/packet counters are not available (EN7523 64/80-byte
   entries have no NPU stats). `nft` flow counters are not updated for
   hardware-forwarded packets.
 - Wi-Fi acceleration and the NPU are not implemented (§2, §4).
-- Downstream (GPON→LAN) offload is off unless `gpon_downstream=1`. Its PPE key
-  is the 5-tuple, not the ingress GEM, so it does not enforce the 950-30 per-GEM
-  VLAN filter. The stock firmware has the same property: `PpeGemportCheck` only
+- Downstream (GPON→LAN) offload is **not supported** in this release. Its PPE key
+  is the 5-tuple, not the ingress GEM, so it could not enforce the 950-30 per-GEM
+  VLAN isolation. The stock firmware has the same gap: `PpeGemportCheck` only
   sees packets that reach the CPU.
 - The five patches `100-*`, `110-*`, `202-29/30-*` and `610-*` were already in the
   v1.2.0 build tree but were untracked on `main`. v1.3.0 tracks them; their
   content is unchanged.
+
+---
+
+## 10. Safety audit of 950-40 (v1.3.0-exp1)
+
+Every finding below comes from reading the patched source. None of it has been
+tested on hardware.
+
+| Area | Finding | Result |
+|---|---|---|
+| FOE stride | 64-byte struct, TB_CFG BIT(3)=0 (stock: BIT(3) only for foeSize 80), `static_assert` on size and offsets | **fixed** (was 80-byte stride) |
+| Alignment | `dmam_alloc_coherent` table, entries at `i*64`; SRAM commit writes 16 words | OK |
+| Endianness | LE ARMv7 host, LE FE registers; MAC fields use `get_unaligned_be*` as upstream | OK |
+| DMA coherency | FOE table is coherent (uncached on ARMv7); `wmb()` before `ib1`; no PPE DRAM cache register in this tree | OK [INFERRED: no cache] |
+| Bind ordering | upstream wrote data with the old BIND still set | **fixed**: INVALID + `wmb()` first |
+| Flush race | HW `ib1` timestamp write-back could resurrect BIND | **mitigated**: two passes 2–4 ms apart |
+| Lock order | `ppe_lock(bh) → xpon_service_lock(bh)`; service/link paths only `schedule_work()`; `flow_offload_mutex` never under either | OK |
+| RTNL | no RTNL taken; ingress lookup uses `dev_get_by_index_rcu` under RCU | OK |
+| GEM/T-CONT IPv4 | CHANNEL/QID in `ipv4.data@40`, GEM in `l2.etype@46` | matches stock |
+| GEM/T-CONT IPv6 | `ipv6.data@40`, `ib2@44`, `etype@50` | matches stock (IPv6 off by default) |
+| OMCI change | service rebuild → flush GPON entries; every rebind re-resolved | OK |
+| O5 loss | was not handled | **fixed**: link-down flush + bind refused without carrier |
+| PPPoE reconnect / VLAN change | netdev teardown removes the nft flows (`FLOW_CLS_DESTROY`); new flows are revalidated | OK (standard flowtable) |
+| Downstream | ingress check by ifindex only matched the raw xPON netdev | **fixed**: LAN ingress allow-list, downstream impossible |
+| 802.1p | HW tags with PCP 0 | **guarded** in `enable` pre-check |
+| Firewall | only established flows that fw4 already accepted are offered; no change to rules | OK |
+| OMCI/PLOAM | CPU-generated, never forwarded flows, never offloaded | OK |
+| Fallback | every refusal returns `-EOPNOTSUPP` → nft keeps the software flow | OK |
+| Optical safety | `airoha_xpon.c`, `airoha_ploam.c` and `airoha_gpon_omci.c` are not touched; in `airoha_eth.c` the xPON link notifier only gains a `schedule_work()` | unchanged |
+

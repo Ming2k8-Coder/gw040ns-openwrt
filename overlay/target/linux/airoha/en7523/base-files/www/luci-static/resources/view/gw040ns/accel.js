@@ -30,14 +30,16 @@ return view.extend({
 			row(_('Available (kernel 950-40)'), st.available ? _('yes') : _('no')),
 			row(_('Status'), isOn(st.hw_offload) ? _('ENABLED (experimental)') : _('Disabled - v1.2.0 software datapath')),
 			row(_('Flow kinds mask'), st.offload_mask + '  (1 IPv4 TCP, 2 IPv4 UDP, 4 IPv6 TCP, 8 IPv6 UDP)'),
-			row(_('GPON directions'), st.gpon_dir + '  (1 upstream, 2 downstream)'),
+			row(_('GPON offload'), st.gpon_dir == '1' ? _('LAN to GPON (upstream) only') : _('off')),
+			row(_('Persistent across reboot'), _('no - always off after boot')),
 			row(_('Firewall offload'), 'software=' + st.fw_flow_offloading + ' hardware=' + st.fw_flow_offloading_hw),
 			row(_('PPE initialised'), p.ready),
 			row(_('Active HW flows'), p.bound),
 			row(_('Active GPON upstream HW flows'), p.bound_gpon_upstream),
 			row(_('Software fallback: PCP-dependent VLAN'), p.gpon_pcp_reject),
 			row(_('Software fallback: no GPON service'), p.gpon_lookup_miss),
-			row(_('Software fallback: direction disabled'), p.gpon_dir_reject),
+			row(_('Software fallback: GPON offload off'), p.gpon_dir_reject),
+			row(_('Software fallback: ingress not a LAN port (incl. GPON downstream)'), p.ingress_reject),
 			row(_('Refused while disabled (replace/commit)'), (p.replace_gated || 0) + ' / ' + (p.commit_gated || 0)),
 			row(_('OMCI revalidation updates / drops'), (p.gpon_revalidate_update || 0) + ' / ' + (p.gpon_revalidate_drop || 0)),
 			row(_('Flush runs / unbound entries'), (p.flush_runs || 0) + ' / ' + (p.flushed_entries || 0))
@@ -68,17 +70,18 @@ return view.extend({
 		return E('div', { 'class': 'cbi-map' }, [
 			E('h2', _('EN7523 Hardware Acceleration')),
 			E('div', { 'class': 'cbi-map-descr' }, _(
-				'Host-programmed PPE flow offload for LAN<->GPON (patch 950-40). ' +
+				'Host-programmed PPE flow offload (patch 950-40). ' +
 				'EXPERIMENTAL and disabled by default: it has not been validated on physical hardware. ' +
-				'Disable restores the software path immediately; a reboot with it disabled restores the exact v1.2.0 datapath. ' +
+				'Only LAN to GPON (upstream) flows are offloaded. It is never re-enabled automatically: every boot starts with it off. ' +
+				'Disable restores the software path immediately; a reboot restores the exact v1.2.0 datapath. ' +
 				'Wi-Fi (NPU/WHNAT) acceleration is not available on EN7523 with mt76.')),
 			E('div', { 'class': 'cbi-section' }, [ this.renderTable(st) ]),
 			E('div', { 'class': 'cbi-page-actions' }, [
 				E('button', { 'class': 'btn cbi-button cbi-button-apply',
 					'click': ui.createHandlerFn(this, function() {
-						if (confirm(_('Enable experimental EN7523 hardware offload?')))
+						if (confirm(_('Enable experimental EN7523 hardware offload until the next reboot?')))
 							return self.runAction('enable');
-					}) }, _('Enable')), ' ',
+					}) }, _('Enable (this boot only)')), ' ',
 				E('button', { 'class': 'btn cbi-button cbi-button-reset',
 					'click': ui.createHandlerFn(this, function() { return self.runAction('disable'); }) }, _('Disable now')), ' ',
 				E('button', { 'class': 'btn cbi-button',

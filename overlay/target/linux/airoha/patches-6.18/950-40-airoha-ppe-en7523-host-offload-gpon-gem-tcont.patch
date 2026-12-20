@@ -20,17 +20,24 @@ Changes:
  3. GPON upstream FOE entries mirror the CPU-path QDMA TX message:
     CHANNEL=T-CONT, QID=queue, IB2.PSE_PORT=GDM2, IB2.PSE_QOS, SP_TAG=GEM.
     VLANs whose service depends on PCP are refused (software path).
- 4. Every BIND commit re-resolves the GPON service; an OMCI service change
+ 4. Every BIND commit re-resolves the GPON service and refuses GPON
+    egress without carrier (not O5). An OMCI service change or leaving O5
     unbinds all GPON-egress HW flows (work item, no lock inversion).
- 5. airoha_eth.en7523_gpon_dir: 1 upstream, 2 downstream (default 1).
-    Downstream is opt-in because a bound GPON->LAN entry bypasses the CPU
-    RX path and therefore the per-GEM VLAN filtering of 950-30.
+ 5. Upstream only. replace() accepts a flow only when its ingress device
+    is an airoha LAN GDM port (directly or via a DSA user port); GPON->LAN,
+    PPPoE/VLAN-over-WAN, Wi-Fi and unknown ingress stay on the CPU path,
+    which keeps the per-GEM VLAN isolation of 950-30. airoha_eth.en7523_gpon_dir
+    accepts only 0/1 (downstream cannot be enabled).
  6. debugfs ppe/en7523_accel: ready/bound/gated/miss/revalidate counters.
  7. Fix latent EN7523 table-entry-size mismatch: struct airoha_foe_entry is
     64 bytes here, but TB_CFG BIT(3) was set (= 80-byte entries). Stock
     hw_nat.ko sets BIT(3) only for foeSize==80 and its IPv6 field offsets
     are the 64-byte layout. Program BIT(3) from PPE_ENTRY_SIZE and pin
     the FOE offsets used for GPON metadata with static_assert().
+ 8. EN7523 commit retires a currently bound entry (ib1 -> INVALID, wmb)
+    before rewriting it, so the PPE never forwards with a half-updated
+    GEM/T-CONT. The flush walks the table twice so a concurrent hardware
+    ib1 write-back cannot leave an entry bound.
 
 No change to R10 optical safety, rogue-ONU latch, TX gate, PLOAM/OMCI,
 AES, BIP, DBA or the extended-preamble gate. OMCI/PLOAM never enter the
@@ -38,8 +45,35 @@ nftables flowtable, so they are never offloaded.
 
 diff -urN a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
 --- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 12:35:36.560708552 +0700
-+++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 12:36:21.470189157 +0700
-@@ -3990,6 +3990,7 @@
++++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 15:00:51.920510067 +0700
+@@ -725,6 +725,7 @@
+ 	struct airoha_xpon_link_state new_state;
+ 	struct airoha_gdm_dev *dev;
+ 	unsigned long flags;
++	bool was_up;
+ 
+ 	if (!state)
+ 		return;
+@@ -739,6 +740,7 @@
+ 	new_state.valid = true;
+ 
+ 	spin_lock_irqsave(&dev->xpon_state_lock, flags);
++	was_up = dev->xpon_link.valid && dev->xpon_link.link;
+ 	dev->xpon_link = new_state;
+ 	spin_unlock_irqrestore(&dev->xpon_state_lock, flags);
+ 
+@@ -746,6 +748,10 @@
+ 		netif_carrier_on(netdev);
+ 	else
+ 		netif_carrier_off(netdev);
++
++	/* 950-40: leaving O5 unbinds every GPON-egress PPE flow */
++	if (was_up && !new_state.link)
++		airoha_ppe_en7523_xpon_services_changed(dev->eth);
+ }
+ EXPORT_SYMBOL_GPL(airoha_eth_xpon_update_link);
+ 
+@@ -3990,6 +3996,7 @@
  		rcu_assign_pointer(dev->xpon_service_tbl, NULL);
  		if (old)
  			kfree_rcu(old, rcu);
@@ -47,7 +81,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airo
  		return;
  	}
  
-@@ -4002,6 +4003,7 @@
+@@ -4002,6 +4009,7 @@
  		rcu_assign_pointer(dev->xpon_service_tbl, NULL);
  		if (old)
  			kfree_rcu(old, rcu);
@@ -55,7 +89,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airo
  		return;
  	}
  
-@@ -4039,6 +4041,7 @@
+@@ -4039,6 +4047,7 @@
  	rcu_assign_pointer(dev->xpon_service_tbl, tbl);
  	if (old)
  		kfree_rcu(old, rcu);
@@ -63,7 +97,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airo
  }
  
  static int
-@@ -4137,6 +4140,51 @@
+@@ -4137,6 +4146,58 @@
  	return fallback ? 0 : -ENOENT;
  }
  
@@ -82,8 +116,11 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airo
 +	if (!dev || !info)
 +		return -EINVAL;
 +	if (!(dev->flags & AIROHA_PRIV_F_XPON_MANAGED) ||
-+	    dev->xpon_mode != AIROHA_XPON_MODE_GPON)
++	    READ_ONCE(dev->xpon_mode) != AIROHA_XPON_MODE_GPON)
 +		return -EOPNOTSUPP;
++	/* No O5 / no carrier: nothing may be bound to a GEM port */
++	if (!netif_carrier_ok(netdev_from_priv(dev)))
++		return -ENETDOWN;
 +
 +	spin_lock_bh(&dev->xpon_service_lock);
 +	for (i = 0; i < AIROHA_XPON_MAX_SERVICES; i++) {
@@ -102,20 +139,24 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airo
 +					     false, 0, info);
 +}
 +
-+bool airoha_eth_netdev_is_xpon(struct net_device *netdev)
++bool airoha_eth_netdev_is_lan_gdm(struct airoha_eth *eth,
++				  struct net_device *netdev)
 +{
 +	struct airoha_gdm_dev *dev;
 +
-+	if (airoha_eth_validate_xpon_gdm2(netdev, &dev))
++	if (!netdev || netdev->netdev_ops != &airoha_netdev_ops)
 +		return false;
 +
-+	return !!(dev->flags & AIROHA_PRIV_F_XPON_MANAGED);
++	dev = netdev_priv(netdev);
++	return airoha_is_valid_gdm_dev(eth, dev) &&
++	       airoha_is_lan_gdm_dev(dev) &&
++	       !(dev->flags & AIROHA_PRIV_F_XPON_MANAGED);
 +}
 +
  int airoha_eth_xpon_get_tx_info(struct net_device *netdev, bool vlan_valid,
  				u16 vlan_id, bool pcp_valid, u8 pcp,
  				struct airoha_xpon_tx_info *info)
-@@ -5649,7 +5697,15 @@
+@@ -5649,7 +5710,15 @@
  	case TC_SETUP_FT: {
  		struct airoha_gdm_dev *gdev = netdev_priv(dev);
  
@@ -134,8 +175,8 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airo
  	}
 diff -urN a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
 --- a/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-20 12:35:36.563113629 +0700
-+++ b/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-20 12:36:21.469321019 +0700
-@@ -673,6 +673,12 @@
++++ b/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-20 15:00:51.920666736 +0700
+@@ -673,6 +673,13 @@
  	bool oam;
  };
  
@@ -143,12 +184,13 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airo
 +
 +int airoha_eth_xpon_flow_tx_info(struct airoha_gdm_dev *dev, bool vlan_valid,
 +				 u16 vlan_id, struct airoha_xpon_tx_info *info);
-+bool airoha_eth_netdev_is_xpon(struct net_device *netdev);
++bool airoha_eth_netdev_is_lan_gdm(struct airoha_eth *eth,
++				  struct net_device *netdev);
 +
  struct airoha_xpon_pcpu_stats {
  	struct u64_stats_sync syncp;
  	u64_stats_t tx_enter;
-@@ -800,6 +806,27 @@
+@@ -800,6 +807,28 @@
  	 */
  	bool offload_setup_done;
  
@@ -167,6 +209,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airo
 +		atomic64_t gpon_lookup_miss;
 +		atomic64_t gpon_pcp_reject;
 +		atomic64_t gpon_dir_reject;
++		atomic64_t ingress_reject;
 +		atomic64_t gpon_revalidate_update;
 +		atomic64_t gpon_revalidate_drop;
 +		atomic64_t flush_runs;
@@ -176,7 +219,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airo
  	struct dentry *debugfs_dir;
  };
  
-@@ -994,6 +1021,8 @@
+@@ -994,6 +1023,8 @@
  void airoha_ppe_set_mtu(struct airoha_gdm_dev *dev);
  void airoha_ppe_set_cpu_port(struct airoha_gdm_dev *dev, u8 ppe_id, u8 fport);
  bool airoha_ppe_is_enabled(struct airoha_eth *eth, int index);
@@ -187,8 +230,8 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airo
  int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data);
 diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c	2026-12-20 12:35:36.565279271 +0700
-+++ b/drivers/net/ethernet/airoha/airoha_ppe.c	2026-12-20 12:47:26.552307260 +0700
-@@ -31,6 +31,78 @@
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c	2026-12-20 15:00:25.754256133 +0700
+@@ -31,6 +31,103 @@
  MODULE_PARM_DESC(en7523_offload,
  		 "EN7523 PPE offload mask: 1 IPv4 TCP, 2 IPv4 UDP, 4 IPv6 TCP, 8 IPv6 UDP, 16 L2 bridge");
  
@@ -237,15 +280,40 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +MODULE_PARM_DESC(en7523_hw_offload,
 +		 "EN7523 host-programmed PPE flow offload master switch (default 0 = v1.2.0 software datapath)");
 +
-+/* Downstream (GPON->LAN) is opt-in: a bound downstream entry is forwarded by
-+ * the PPE without passing the CPU RX path, i.e. without the per-GEM VLAN
-+ * filtering of 950-30. Upstream entries carry the exact GEM/T-CONT of the
-+ * OMCI service and are revalidated on every bind.
++/* Only LAN->GPON (upstream) can be offloaded. A bound GPON->LAN entry would
++ * be forwarded by the PPE without passing the CPU RX path, i.e. without the
++ * per-GEM VLAN isolation of 950-30, so downstream is refused at the source
++ * (ingress allow-list in airoha_ppe_flow_offload_replace()) and cannot be
++ * enabled. Upstream entries carry the exact GEM/T-CONT of the OMCI service
++ * and are revalidated on every bind.
 + */
 +static unsigned int en7523_gpon_dir = 1;
-+module_param(en7523_gpon_dir, uint, 0644);
++
++static int en7523_gpon_dir_set(const char *val, const struct kernel_param *kp)
++{
++	unsigned int v;
++	int err;
++
++	err = kstrtouint(val, 0, &v);
++	if (err)
++		return err;
++	if (v & ~1U)
++		return -EINVAL;	/* bit 1 (downstream) is not supported */
++
++	WRITE_ONCE(en7523_gpon_dir, v);
++	if (!v)
++		airoha_ppe_en7523_schedule_flush();
++
++	return 0;
++}
++
++static const struct kernel_param_ops en7523_gpon_dir_ops = {
++	.set = en7523_gpon_dir_set,
++	.get = param_get_uint,
++};
++module_param_cb(en7523_gpon_dir, &en7523_gpon_dir_ops, &en7523_gpon_dir, 0644);
 +MODULE_PARM_DESC(en7523_gpon_dir,
-+		 "EN7523 GPON PPE offload directions when enabled: 1 LAN->GPON (upstream, default), 2 GPON->LAN (downstream, opt-in)");
++		 "EN7523 GPON PPE offload when enabled: 1 LAN->GPON upstream (default), 0 none. Downstream is not supported");
 +
 +static struct airoha_ppe *en7523_ppe;
 +
@@ -267,7 +335,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  /* Serialize airoha_gdm_dev flags, QDMA pointer and PPE CPU port
   * configuration.
   */
-@@ -242,9 +314,16 @@
+@@ -242,9 +339,16 @@
  		switch (eth->soc->version) {
  		case en7523:
  			/**
@@ -285,7 +353,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  			 */
  
  			airoha_fe_rmw(eth, REG_PPE_TB_CFG(i),
-@@ -275,7 +354,8 @@
+@@ -275,7 +379,8 @@
  				      PPE_TB_ENTRY_SIZE_MASK,
  				      FIELD_PREP(PPE_TB_CFG_SEARCH_MISS_MASK, 3) |
  				      FIELD_PREP(PPE_TB_CFG_KEEPALIVE_MASK, 3) |
@@ -295,7 +363,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  				      PPE_TB_CFG_AGE_TCP_FIN_MASK |
  				      PPE_TB_CFG_AGE_UDP_MASK |
  				      PPE_TB_CFG_AGE_TCP_MASK |
-@@ -508,6 +588,7 @@
+@@ -508,6 +613,7 @@
  	u32 qdata = FIELD_PREP(AIROHA_FOE_SHAPER_ID, 0x7f), ports_pad, val;
  	int wlan_etype = -EINVAL, dsa_port = airoha_get_dsa_port(&netdev);
  	struct airoha_foe_mac_info_common *l2;
@@ -303,7 +371,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	u8 smac_id = 0xf;
  
  	memset(hwe, 0, sizeof(*hwe));
-@@ -546,6 +627,44 @@
+@@ -546,6 +652,44 @@
  			}
  
  			port = dev->port;
@@ -348,7 +416,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  			if (dsa_port >= 0 || airoha_is_lan_gdm_dev(dev))
  				pse_port = port->id == 4 ? FE_PSE_PORT_GDM4
  							 : port->id;
-@@ -581,6 +700,7 @@
+@@ -581,6 +725,7 @@
  			smac_id = port->id;
  		}
  	}
@@ -356,7 +424,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  
  	if (is_multicast_ether_addr(data->eth.h_dest))
  		val |= AIROHA_FOE_IB2_MULTICAST;
-@@ -636,6 +756,9 @@
+@@ -636,6 +781,9 @@
  	} else if (dsa_port >= 0) {
  		l2->etype = BIT(dsa_port);
  		l2->etype |= !data->vlan.num ? BIT(15) : 0;
@@ -366,7 +434,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	} else if (data->pppoe.num) {
  		l2->etype = ETH_P_PPP_SES;
  	}
-@@ -968,6 +1091,103 @@
+@@ -968,6 +1116,108 @@
  	return !memcmp(&e->data.d, &hwe->d, len - sizeof(hwe->ib1));
  }
  
@@ -444,6 +512,11 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +	if (!airoha_ppe_en7523_is_gpon_egress(e))
 +		return 0;
 +
++	if (!(READ_ONCE(en7523_gpon_dir) & BIT(0))) {
++		atomic64_inc(&ppe->en7523_stats.gpon_dir_reject);
++		return -EPERM;
++	}
++
 +	airoha_ppe_en7523_entry_fields(e, &ib2, &data, &l2);
 +	xdev = airoha_ppe_en7523_xpon_dev(ppe->eth);
 +	vlan_valid = FIELD_GET(AIROHA_FOE_IB1_BIND_VLAN_LAYER, e->ib1) > 0;
@@ -470,7 +543,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  static int airoha_ppe_foe_commit_sram_entry(struct airoha_ppe *ppe, u32 sw_idx)
  {
  	struct airoha_foe_entry *hwe = ppe->foe + sw_idx * sizeof(*hwe);
-@@ -1005,6 +1225,14 @@
+@@ -1005,6 +1255,27 @@
  	struct airoha_npu *npu;
  	int err = 0;
  
@@ -482,10 +555,23 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +			return err;
 +	}
 +
++	/* EN7523: never let the PPE forward with a half-written entry (e.g.
++	 * a GEM/T-CONT update on revalidation): retire the old binding first.
++	 */
++	if (airoha_is(eth, en7523) &&
++	    FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, READ_ONCE(hwe->ib1)) ==
++	    AIROHA_FOE_STATE_BIND) {
++		WRITE_ONCE(hwe->ib1,
++			   (hwe->ib1 & ~AIROHA_FOE_IB1_BIND_STATE) |
++			   FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE,
++				      AIROHA_FOE_STATE_INVALID));
++		wmb();
++	}
++
  	memcpy(&hwe->d, &e->d, sizeof(*hwe) - sizeof(hwe->ib1));
  	wmb();
  
-@@ -1691,6 +1919,25 @@
+@@ -1691,6 +1962,35 @@
  	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META))
  		return -EOPNOTSUPP;
  
@@ -494,16 +580,26 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +		struct net_device *idev;
 +		bool refuse = false;
 +
++		/* Ingress allow-list: only flows entering from an airoha LAN
++		 * GDM port (directly or through a DSA user port) are offloaded.
++		 * GPON->LAN, PPPoE/VLAN-over-WAN, Wi-Fi and unknown ingress stay
++		 * on the CPU path (per-GEM VLAN isolation, firewall, OMCI).
++		 */
 +		flow_rule_match_meta(rule, &meta);
 +		rcu_read_lock();
 +		idev = dev_get_by_index_rcu(&init_net,
 +					    meta.key->ingress_ifindex);
-+		if (idev && airoha_eth_netdev_is_xpon(idev) &&
-+		    !(READ_ONCE(en7523_gpon_dir) & BIT(1)))
++		if (!idev) {
 +			refuse = true;
++		} else {
++			struct net_device *ndev = idev;
++
++			airoha_get_dsa_port(&ndev);
++			refuse = !airoha_eth_netdev_is_lan_gdm(eth, ndev);
++		}
 +		rcu_read_unlock();
 +		if (refuse) {
-+			atomic64_inc(&eth->ppe->en7523_stats.gpon_dir_reject);
++			atomic64_inc(&eth->ppe->en7523_stats.ingress_reject);
 +			return -EOPNOTSUPP;
 +		}
 +	}
@@ -511,7 +607,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL)) {
  		struct flow_match_control match;
  
-@@ -1802,7 +2049,10 @@
+@@ -1802,7 +2102,10 @@
  	err = airoha_ppe_foe_entry_prepare(eth, &hwe, odev, offload_type,
  					   &data, l4proto, dsfield);
  	if (err) {
@@ -523,7 +619,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  		return err;
  	}
  
-@@ -1984,6 +2234,63 @@
+@@ -1984,6 +2287,79 @@
  	return err;
  }
  
@@ -534,38 +630,54 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +	u32 sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
 +	u32 i, n = airoha_ppe_get_total_num_entries(ppe), flushed = 0;
 +	bool all = !READ_ONCE(en7523_hw_offload);
++	bool gpon = !(READ_ONCE(en7523_gpon_dir) & BIT(0));
++	int pass;
 +
-+	spin_lock_bh(&ppe_lock);
-+	for (i = 0; i < n; i++) {
-+		struct airoha_foe_entry *hwe = ppe->foe + i * sizeof(*hwe);
++	/* Second pass: the PPE writes ib1 back (timestamp) for bound
++	 * entries, so an entry read by the hardware just before the first
++	 * invalidation could be written back as BIND. Walk the table again
++	 * once the hardware has had time to retire such updates.
++	 */
++	for (pass = 0; pass < 2; pass++) {
++		if (pass)
++			usleep_range(2000, 4000);
 +
-+		/* Do not keep BHs off for the whole table walk */
-+		if (i && !(i % 256)) {
-+			spin_unlock_bh(&ppe_lock);
-+			cond_resched();
-+			spin_lock_bh(&ppe_lock);
++		spin_lock_bh(&ppe_lock);
++		for (i = 0; i < n; i++) {
++			struct airoha_foe_entry *hwe = ppe->foe + i * sizeof(*hwe);
++
++			/* Do not keep BHs off for the whole table walk */
++			if (i && !(i % 256)) {
++				spin_unlock_bh(&ppe_lock);
++				cond_resched();
++				spin_lock_bh(&ppe_lock);
++			}
++
++			if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE,
++				      READ_ONCE(hwe->ib1)) !=
++			    AIROHA_FOE_STATE_BIND)
++				continue;
++			if (!all && !airoha_ppe_en7523_is_gpon_egress(hwe))
++				continue;
++
++			WRITE_ONCE(hwe->ib1,
++				   (hwe->ib1 & ~AIROHA_FOE_IB1_BIND_STATE) |
++				   FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE,
++					      AIROHA_FOE_STATE_INVALID));
++			wmb();
++			if (i < sram_num_entries)
++				airoha_ppe_foe_commit_sram_entry(ppe, i);
++			flushed++;
 +		}
-+
-+		if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1) !=
-+		    AIROHA_FOE_STATE_BIND)
-+			continue;
-+		if (!all && !airoha_ppe_en7523_is_gpon_egress(hwe))
-+			continue;
-+
-+		hwe->ib1 &= ~AIROHA_FOE_IB1_BIND_STATE;
-+		hwe->ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE,
-+				       AIROHA_FOE_STATE_INVALID);
-+		wmb();
-+		if (i < sram_num_entries)
-+			airoha_ppe_foe_commit_sram_entry(ppe, i);
-+		flushed++;
++		spin_unlock_bh(&ppe_lock);
 +	}
-+	spin_unlock_bh(&ppe_lock);
 +
 +	atomic64_inc(&ppe->en7523_stats.flush_runs);
 +	atomic64_add(flushed, &ppe->en7523_stats.flushed_entries);
 +	dev_info(ppe->eth->dev, "EN7523 PPE: unbound %u %s hardware flows\n",
-+		 flushed, all ? "(offload disabled)" : "GPON-egress (service change)");
++		 flushed, all ? "(offload disabled)" :
++		 gpon ? "GPON-egress (GPON offload disabled)" :
++			"GPON-egress (service/link change)");
 +}
 +
 +static void airoha_ppe_en7523_schedule_flush(void)
@@ -587,7 +699,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  static struct airoha_npu *airoha_ppe_npu_get(struct airoha_eth *eth)
  {
  	struct airoha_npu *npu = airoha_npu_get(eth->dev);
-@@ -2032,10 +2339,23 @@
+@@ -2032,10 +2408,23 @@
  
  static int airoha_ppe_offload_setup(struct airoha_eth *eth)
  {
@@ -612,7 +724,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	dev_info(eth->dev, "Setting up PPE offload\n");
  	if (IS_ERR(npu))
  		return PTR_ERR(npu);
-@@ -2092,7 +2412,18 @@
+@@ -2092,7 +2481,18 @@
  
  	mutex_lock(&flow_offload_mutex);
  
@@ -632,7 +744,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  		dev_info(eth->dev, "NPU not attached, setting up offload\n");
  		err = airoha_ppe_offload_setup(eth);
  	}
-@@ -2221,7 +2552,10 @@
+@@ -2221,7 +2621,10 @@
  	ppe->dev.priv = ppe;
  	ppe->eth = eth;
  	INIT_HLIST_HEAD(&ppe->pending_flows);
@@ -643,7 +755,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  
  	ppe_num_entries = airoha_ppe_get_total_num_entries(ppe);
  	foe_size = ppe_num_entries * sizeof(struct airoha_foe_entry);
-@@ -2310,6 +2644,10 @@
+@@ -2310,6 +2713,10 @@
  
  	mutex_unlock(&flow_offload_mutex);
  
@@ -656,8 +768,8 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	debugfs_remove(eth->ppe->debugfs_dir);
 diff -urN a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
 --- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c	2026-12-20 12:35:36.567419224 +0700
-+++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c	2026-12-20 12:38:30.263242809 +0700
-@@ -341,6 +341,59 @@
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c	2026-12-20 15:00:39.970340344 +0700
+@@ -341,6 +341,60 @@
  }
  DEFINE_SHOW_ATTRIBUTE(airoha_ppe_debugfs_foe_bind);
  
@@ -704,6 +816,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ether
 +	P(gpon_lookup_miss);
 +	P(gpon_pcp_reject);
 +	P(gpon_dir_reject);
++	P(ingress_reject);
 +	P(gpon_revalidate_update);
 +	P(gpon_revalidate_drop);
 +	P(flush_runs);
@@ -717,7 +830,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ether
  int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
  {
  	ppe->debugfs_dir = debugfs_create_dir("ppe", NULL);
-@@ -350,6 +403,9 @@
+@@ -350,6 +404,9 @@
  			    &airoha_ppe_debugfs_foe_json_fops);
  	debugfs_create_file("bind", 0444, ppe->debugfs_dir, ppe,
  			    &airoha_ppe_debugfs_foe_bind_fops);

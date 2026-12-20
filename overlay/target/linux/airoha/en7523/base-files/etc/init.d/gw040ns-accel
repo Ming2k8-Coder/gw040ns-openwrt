@@ -1,14 +1,12 @@
 #!/bin/sh /etc/rc.common
-# Apply EN7523 hardware-acceleration settings before the firewall starts.
-# Default (enabled=0) keeps the v1.2.0 software datapath unchanged.
+# Runs before the firewall (START=19) on every boot and forces EN7523 HW NAT
+# off: the kernel switch defaults to 0 and firewall flow_offloading_hw is
+# reset to 0, so HW NAT never comes back by itself after a reboot, a power
+# loss or a crash. Enable again at runtime with: gw040ns-accel enable
 
 START=18
 USE_PROCD=0
 
 start() {
 	/usr/sbin/gw040ns-accel apply boot
-}
-
-reload() {
-	/usr/sbin/gw040ns-accel apply
 }
