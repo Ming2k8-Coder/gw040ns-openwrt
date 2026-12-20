@@ -87,15 +87,15 @@ The `v1.2.0-gw040ns` firmware is **physically verified on real GW040-NS hardware
 - **4 Devicetree binding YAML schemas** authored under `upstream/bindings/` and validated by `tests/test_dt_bindings.py`.
 - **`mkvnpt-hdr2.c` integrated into `openwrt/firmware-utils` (`CMakeLists.txt`)**, built via CMake, verified against real `v1.2.0` and new `2d24f29baa2b` images, and exported as `0001-firmware-utils-add-mkvnpt-hdr2.patch`.
 - **EN7523 `FEATURES+=source-only` resolved** in Commit 7 (`0007-airoha-en7523-add-VNPT-iGate-GW040-NS-board-support.patch`).
-- **Real 8-commit Git series exported & cleanly built** against `openwrt@2d24f29baa2b` (`openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin`, `8,388,885 B`, SHA-256 `f1ac8583bd0d16c7b1ddcaa2585f78bfdfafad2b254bfae9ab25076931d07c48`, `HDR2 CRC=0xeac7a838`, RAM margin `+9.42 MiB`, `7/7` vendor partitions RO).
+- **Real 7-commit Git series exported & cleanly built** against `openwrt@2d24f29baa2b` (`openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin`, `8,388,885 B`, SHA-256 `230d24f9d932e5b3f1d6b01c16538b3af20e3bc41f580bc8388636a28df89e46`, `HDR2 CRC=0x671f20e7`, `FIT SHA-1 OK`, SquashFS `0x3a0000`, `7/7` vendor partitions RO).
 
 ### Remaining Human-Action Blockers Before Opening Official Upstream PRs
 
 | Priority | Blocker | Affected Series | Required Action |
 |---|---|---|---|
-| **P0** | Real-name DCO `Signed-off-by:` required on all commits (no fabricated signatures) | `0001`..`0008` | Repository owner replaces `<Submitter Real Name> <<submitter@email.example>>` before submitting |
-| **P1** | Physical hardware boot test of the new `openwrt@2d24f29baa2b` (Linux `6.18.68`) base-board candidate (including `nvmem-cells` MT7916 EEPROM load) | `0001`..`0008` | Flash/RAM-boot candidate on GW040-NS and verify `eth0`/`lan1..lan4`, `mt7915e` EEPROM, and `thermal_zone0` before adding `Tested-by:` |
+| **Done** | Real-name DCO `Signed-off-by:` populated | `0001`..`0007` + `firmware-utils` | Set to `Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>`; inherited patches retain original upstream author attribution (confirm upstream author Ack/SOB before mailing/PR) |
+| **P1** | Physical hardware boot test of the new `openwrt@2d24f29baa2b` (Linux `6.18.68`) base-board candidate (including `nvmem-cells` MT7916 EEPROM load) | `0001`..`0007` | Flash/RAM-boot candidate on GW040-NS and verify `eth0`/`lan1..lan4`, `mt7915e` EEPROM, and `thermal_zone0` before adding `Tested-by:` |
 | **P1** | Submit `0001-firmware-utils-add-mkvnpt-hdr2.patch` PR to `openwrt/firmware-utils` | Series 04 | Owner submits PR and updates `tools/firmware-utils/Makefile` bump in OpenWrt PR |
-| **P1** | Squash `0008` (`930-06`) into `0003` (`930-04`/`930-05`) during final interactive rebase before upstream submission | Series 03 | Clean single-pass commit history for upstream netdev/OpenWrt reviewers |
+| **Done** | Squash `0008` (`930-06`) into `0003` | `upstream/openwrt-2d24f29-commits/` & `upstream/prs/` | Squashed cleanly into 7-commit series (`0001`..`0007`), verified with `git apply --check` on `openwrt@2d24f29baa2b` |
 | **P2** | Run `make dt_binding_check` with full Linux `dt-schema` suite | Series 01, 03, 06 | Verify YAML bindings against upstream kernel meta-schemas |
 | **P2** | Separate GPON/OMCI/EN7571 subsystem RFCs & Slot B UBIFS evaluation | Series 05, 08 | Keep out of base board PR; pursue via dedicated Linux/OpenWrt xPON RFC |

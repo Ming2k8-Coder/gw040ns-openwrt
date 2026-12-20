@@ -1,16 +1,17 @@
-From 2d56be457e3983681d064eef6c22a8e60ed939c2 Mon Sep 17 00:00:00 2001
-From: Submitter Real Name <submitter@email.example>
-Date: Sun, 20 Dec 2026 13:03:32 +0700
-Subject: [PATCH 1/8] airoha: en7523: set ARM TEXT_OFFSET and FIT loadaddr to
+From 09fc23b052fbed4bf4eb69a704101ed70886136f Mon Sep 17 00:00:00 2001
+From: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
+Date: Sun, 20 Dec 2026 14:35:24 +0700
+Subject: [PATCH 1/7] airoha: en7523: set ARM TEXT_OFFSET and FIT loadaddr to
  0x80208000
 
 ATF/TCBoot on EN7523 reserves the first 2 MiB of DRAM (0x80000000..0x80200000)
-and U-Boot decompresses kernel@1 to 0x80208000. Setting TEXT_OFFSET=0x00208000
-keeps PHYS_OFFSET 2 MiB aligned at 0x80000000 so ARM32 head.S boots cleanly.
+and stock U-Boot decompresses kernel@1 to 0x80208000. Setting
+TEXT_OFFSET=0x00208000 keeps PHYS_OFFSET 2 MiB aligned at 0x80000000 so ARM32
+head.S boots cleanly.
 
 Origin: Long Ngo Tien <realldz@users.noreply.github.com> (realldz/econet-42x6-openwrt).
 
-Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 ---
  target/linux/airoha/image/Makefile            |  2 +-
  .../100-ARM-airoha-set-TEXT_OFFSET-2MiB.patch | 35 +++++++++++++++++++

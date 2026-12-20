@@ -131,11 +131,11 @@ Executed locally on `feat/upstream-preparation`:
 
 ```text
 Upstream OpenWrt base:  2d24f29baa2b547fe03f7d55e6374b34758cefb6 (Linux 6.18.68, airoha_gdm_dev)
-Git commit series:      upstream/openwrt-2d24f29-commits/0001..0008 (all 8 pass git apply --check)
-firmware-utils CMake:   mkvnpt-hdr2 built cleanly in openwrt/firmware-utils via CMake
+Git commit series:      upstream/openwrt-2d24f29-commits/0001..0007 (all 7 pass git apply --check)
+firmware-utils CMake:   mkvnpt-hdr2 built cleanly in openwrt/firmware-utils via CMake (-O2 -Wall -Wextra -Werror)
 Candidate artifact:     openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin (8,388,885 B)
-Candidate SHA-256:      f1ac8583bd0d16c7b1ddcaa2585f78bfdfafad2b254bfae9ab25076931d07c48
-HDR2 / FIT verify:      OK: HDR2 valid (hdr_len=256 img_len=8388612 crc=0xeac7a838)
+Candidate SHA-256:      230d24f9d932e5b3f1d6b01c16538b3af20e3bc41f580bc8388636a28df89e46
+HDR2 / FIT verify:      OK: HDR2 valid (hdr_len=256 img_len=8388612 crc=0x671f20e7)
                         FIT SHA-1 OK (fdt@1, kernel@1, filesystem@1)
                         RAM bounds: 0x80208000..0x80e94720 (12.55 MiB, margin +9.42 MiB < 0x81800000)
                         SquashFS: 128 KiB aligned at 0x3a0000

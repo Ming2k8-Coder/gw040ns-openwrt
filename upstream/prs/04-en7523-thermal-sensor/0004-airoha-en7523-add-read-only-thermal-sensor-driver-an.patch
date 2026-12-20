@@ -1,0 +1,264 @@
+From fbb5b280328d2a6fb387ef546ee58e627c879356 Mon Sep 17 00:00:00 2001
+From: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
+Date: Sun, 20 Dec 2026 14:35:24 +0700
+Subject: [PATCH 4/7] airoha: en7523: add read-only thermal sensor driver and
+ DTSI node
+
+Add airoha,en7523-thermal read-only thermal diode backend rebased onto
+upstream regmap/multi-zone airoha_thermal.c (Linux 6.18.68).
+
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
+---
+ target/linux/airoha/dts/en7523.dtsi           |  10 +
+ target/linux/airoha/en7523/config-6.18        |   6 +
+ ...08-thermal-airoha-add-en7523-support.patch | 205 ++++++++++++++++++
+ 3 files changed, 221 insertions(+)
+ create mode 100644 target/linux/airoha/patches-6.18/402-08-thermal-airoha-add-en7523-support.patch
+
+diff --git a/target/linux/airoha/dts/en7523.dtsi b/target/linux/airoha/dts/en7523.dtsi
+index 17f9683..7096caf 100644
+--- a/target/linux/airoha/dts/en7523.dtsi
++++ b/target/linux/airoha/dts/en7523.dtsi
+@@ -383,4 +383,14 @@
+ 			};
+ 		};
+ 	};
++
++	thermal: thermal-sensor@1efbd000 {
++		compatible = "airoha,en7523-thermal";
++		reg = <0x1efbd000 0x1000>;
++		interrupts = <GIC_SPI 23 IRQ_TYPE_LEVEL_HIGH>;
++		airoha,chip-scu = <&scu>;
++		airoha,scu = <&scu_reg>;
++		#thermal-sensor-cells = <0>;
++		status = "disabled";
++	};
+ };
+diff --git a/target/linux/airoha/en7523/config-6.18 b/target/linux/airoha/en7523/config-6.18
+index e1a0b83..acd40d4 100644
+--- a/target/linux/airoha/en7523/config-6.18
++++ b/target/linux/airoha/en7523/config-6.18
+@@ -361,3 +361,9 @@ CONFIG_NET_DSA_MT7530=y
+ CONFIG_NET_DSA_MT7530_MMIO=y
+ CONFIG_NET_DSA_TAG_MTK=y
+ CONFIG_SQUASHFS_XZ=y
++CONFIG_AIROHA_THERMAL=y
++CONFIG_THERMAL=y
++CONFIG_THERMAL_DEFAULT_GOV_STEP_WISE=y
++CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS=0
++CONFIG_THERMAL_GOV_STEP_WISE=y
++CONFIG_THERMAL_OF=y
+diff --git a/target/linux/airoha/patches-6.18/402-08-thermal-airoha-add-en7523-support.patch b/target/linux/airoha/patches-6.18/402-08-thermal-airoha-add-en7523-support.patch
+new file mode 100644
+index 0000000..79e19a5
+--- /dev/null
++++ b/target/linux/airoha/patches-6.18/402-08-thermal-airoha-add-en7523-support.patch
+@@ -0,0 +1,205 @@
++Subject: [PATCH] thermal/drivers/airoha: add read-only support for EN7523 SoC
++
++Add a read-only thermal diode backend ("airoha,en7523-thermal") for
++Airoha/EcoNet EN7523 SoCs. Reads BL2-populated factory eFuse calibration
++from PTPSPARE0/2 and samples Chip-SCU DOUT_TADC (6-sample trimmed mean)
++without modifying AVS DAC or PTP hardware shutdown trip registers.
++
++Rebased cleanly onto upstream OpenWrt regmap/multi-zone airoha_thermal.c
++(Linux 6.18.68).
++
++Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
++---
++--- a/drivers/thermal/airoha_thermal.c	2026-12-20 12:59:15.538707366 +0700
+++++ b/drivers/thermal/airoha_thermal.c	2026-12-20 12:59:15.538827790 +0700
++@@ -27,6 +27,21 @@
++ #define   AN7583_MUX_SENSOR_MASK		GENMASK(3, 1)
++ #define AN7583_DOUT_TADC			0x2f0
++ 
+++#define EN7523_PKG_TYPE_REG			0x254
+++#define   EN7523_PKG_TYPE_MASK			GENMASK(15, 14)
+++#define EN7523_PLLRG_PROTECT			0x264
+++#define EN7523_PWD_TADC				0x2ec
+++#define   EN7523_PWD_TADC_EN			BIT(7)
+++#define   EN7523_PWD_TADC_MODE_MASK		GENMASK(6, 0)
+++#define   EN7523_PWD_TADC_DIODE_VAL		0x70
+++#define   EN7523_PWD_TADC_ACTIVE_MASK		0xf3
+++#define   EN7523_PWD_TADC_ACTIVE_VAL		0xf0
+++#define EN7523_DOUT_TADC			0x2f0
+++#define   EN7523_DOUT_TADC_MASK			GENMASK(15, 0)
+++#define EN7523_NP_SCU_PDIDR			0x5c
+++#define   EN7523_NP_SCU_PDIDR_MASK		GENMASK(15, 0)
+++#define EN7523_SCU_THERMAL_PROTECT_KEY		0x80
+++
++ /* PTP_THERMAL regs */
++ #define EN7581_TEMPMONCTL0			0x800
++ #define   EN7581_SENSE3_EN			BIT(3)
++@@ -850,6 +865,150 @@
++ 	return 0;
++ }
++ 
+++static int en7523_thermal_get_temp(struct thermal_zone_device *tz, int *temp)
+++{
+++	struct airoha_thermal_zone *zone = thermal_zone_device_priv(tz);
+++	struct airoha_thermal_priv *priv = zone->priv;
+++	int min_value, max_value, avg_value, value;
+++	int i;
+++
+++	avg_value = 0;
+++	min_value = INT_MAX;
+++	max_value = INT_MIN;
+++
+++	mutex_lock(&priv->lock);
+++	for (i = 0; i < AIROHA_MAX_SAMPLES; i++) {
+++		value = airoha_get_thermal_ADC(priv);
+++		min_value = min(value, min_value);
+++		max_value = max(value, max_value);
+++		avg_value += value;
+++	}
+++	mutex_unlock(&priv->lock);
+++
+++	/* Drop min and max and average the remaining 4 samples */
+++	avg_value -= (min_value + max_value);
+++	avg_value /= AIROHA_MAX_SAMPLES - 2;
+++
+++	*temp = (((s32)avg_value - (s32)priv->default_offset) * 10000) /
+++		priv->default_slope + 30000;
+++	return 0;
+++}
+++
+++static const struct thermal_zone_device_ops en7523_tz_ops = {
+++	.get_temp = en7523_thermal_get_temp,
+++};
+++
+++static const struct reg_field en7523_dout_tadc_field =
+++	REG_FIELD(EN7523_DOUT_TADC, 0, 15);
+++
+++static int en7523_thermal_probe(struct platform_device *pdev,
+++				struct airoha_thermal_priv *priv)
+++{
+++	struct device_node *chip_scu_np, *np_scu_np;
+++	struct regmap *np_scu;
+++	struct regmap_field *field;
+++	struct device *dev = &pdev->dev;
+++	void __iomem *base;
+++	u32 val, pdid, pkg, efuse, iddq, pwd;
+++	int slope_x10, delta, offset;
+++	int ret;
+++
+++	base = devm_platform_ioremap_resource(pdev, 0);
+++	if (IS_ERR(base))
+++		return PTR_ERR(base);
+++
+++	priv->map = devm_regmap_init_mmio(dev, base,
+++					  &en7581_thermal_regmap_config);
+++	if (IS_ERR(priv->map))
+++		return PTR_ERR(priv->map);
+++
+++	chip_scu_np = of_parse_phandle(dev->of_node, "airoha,chip-scu", 0);
+++	if (!chip_scu_np)
+++		return -EINVAL;
+++
+++	priv->chip_scu = syscon_node_to_regmap(chip_scu_np);
+++	of_node_put(chip_scu_np);
+++	if (IS_ERR(priv->chip_scu))
+++		return PTR_ERR(priv->chip_scu);
+++
+++	np_scu_np = of_parse_phandle(dev->of_node, "airoha,scu", 0);
+++	if (!np_scu_np)
+++		return -EINVAL;
+++
+++	np_scu = syscon_node_to_regmap(np_scu_np);
+++	of_node_put(np_scu_np);
+++	if (IS_ERR(np_scu))
+++		return PTR_ERR(np_scu);
+++
+++	ret = regmap_read(np_scu, EN7523_NP_SCU_PDIDR, &val);
+++	if (ret)
+++		return ret;
+++
+++	pdid = FIELD_GET(EN7523_NP_SCU_PDIDR_MASK, val);
+++	if (pdid <= 1) {
+++		dev_warn(dev, "unsupported EN7523 silicon revision (PDIDR=%u)\n", pdid);
+++		return -ENODEV;
+++	}
+++
+++	field = devm_regmap_field_alloc(dev, priv->chip_scu,
+++					en7523_dout_tadc_field);
+++	if (IS_ERR(field))
+++		return PTR_ERR(field);
+++
+++	priv->chip_scu_fields[AIROHA_THERMAL_DOUT_TADC] = field;
+++
+++	ret = regmap_read(priv->chip_scu, EN7523_PWD_TADC, &pwd);
+++	if (ret)
+++		return ret;
+++
+++	if ((pwd & EN7523_PWD_TADC_ACTIVE_MASK) != EN7523_PWD_TADC_ACTIVE_VAL) {
+++		u32 old_prot = 0;
+++
+++		regmap_read(priv->chip_scu, EN7523_PLLRG_PROTECT, &old_prot);
+++		regmap_write(priv->chip_scu, EN7523_PLLRG_PROTECT,
+++			     EN7523_SCU_THERMAL_PROTECT_KEY);
+++
+++		regmap_update_bits(priv->chip_scu, EN7523_PWD_TADC,
+++				   EN7523_PWD_TADC_EN, 0);
+++		regmap_update_bits(priv->chip_scu, EN7523_PWD_TADC,
+++				   EN7523_PWD_TADC_EN, EN7523_PWD_TADC_EN);
+++		regmap_update_bits(priv->chip_scu, EN7523_PWD_TADC,
+++				   EN7523_PWD_TADC_MODE_MASK,
+++				   EN7523_PWD_TADC_DIODE_VAL);
+++
+++		usleep_range(10 * USEC_PER_MSEC, 11 * USEC_PER_MSEC);
+++		regmap_write(priv->chip_scu, EN7523_PLLRG_PROTECT, old_prot);
+++	}
+++
+++	ret = regmap_read(priv->chip_scu, EN7523_PKG_TYPE_REG, &val);
+++	if (ret)
+++		return ret;
+++	pkg = FIELD_GET(EN7523_PKG_TYPE_MASK, val);
+++
+++	slope_x10 = (pdid == 2) ? 181 : 175;
+++	delta = (pdid == 2) ? ((pkg == 3) ? 366 : 130) : 346;
+++
+++	regmap_read(priv->map, EN7581_EFUSE_TEMP_OFFSET_REG, &efuse);
+++	efuse &= GENMASK(15, 0);
+++	regmap_read(priv->map, EN7581_EFUSE_TEMP_CPU_SENSOR_REG, &iddq);
+++
+++	if (efuse && iddq && efuse >= 30000 && efuse < 37500) {
+++		offset = efuse + delta;
+++	} else {
+++		dev_warn(dev, "invalid EN7523 thermal eFuse (spare0=0x%x, spare2=0x%x), using default offset\n",
+++			 efuse, iddq);
+++		offset = ((pdid == 2) ? 0x87ef : 0x7bae) + delta;
+++	}
+++
+++	priv->default_slope = slope_x10;
+++	priv->default_offset = offset;
+++
+++	dev_info(dev, "EN7523 thermal sensor ready (PDIDR=%u, pkg=%u, offset=%d, slope=%d.%d)\n",
+++		 pdid, pkg, offset, slope_x10 / 10, slope_x10 % 10);
+++
+++	return 0;
+++}
+++
++ static int airoha_thermal_probe(struct platform_device *pdev)
++ {
++ 	const struct airoha_thermal_soc_data *soc_data;
++@@ -942,9 +1101,17 @@
++ 	.probe = &an7583_thermal_probe,
++ };
++ 
+++static const struct airoha_thermal_soc_data en7523_data = {
+++	.num_sensors = 1,
+++	.pllrg_protect = EN7523_SCU_THERMAL_PROTECT_KEY,
+++	.thdev_ops = &en7523_tz_ops,
+++	.probe = &en7523_thermal_probe,
+++};
+++
++ static const struct of_device_id airoha_thermal_match[] = {
++ 	{ .compatible = "airoha,en7581-thermal", .data = &en7581_data },
++ 	{ .compatible = "airoha,an7583-chip-scu", .data = &an7583_data },
+++	{ .compatible = "airoha,en7523-thermal", .data = &en7523_data },
++ 	{},
++ };
++ MODULE_DEVICE_TABLE(of, airoha_thermal_match);
+-- 
+2.47.3
+

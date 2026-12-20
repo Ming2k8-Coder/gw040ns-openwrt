@@ -1,3 +1,27 @@
+From 3c9a2946194da5aeeb0c9f50e40a935410c029e5 Mon Sep 17 00:00:00 2001
+From: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
+Date: Sun, 20 Dec 2026 14:35:00 +0700
+Subject: [PATCH] add mkvnpt-hdr2 image header generator and verifier
+
+Add mkvnpt-hdr2, a standalone zero-dependency C utility to wrap,
+finalize, and verify 256-byte VNPT/EcoNet HDR2 firmware headers used
+by the VNPT iGate GW040-NS (Airoha EN7523) stock U-Boot bootloader.
+
+Header format (256 bytes, little-endian u32 fields):
+- 0x00..0x03: magic "HDR2"
+- 0x04..0x07: header length (256)
+- 0x08..0x0b: total image length (header + payload)
+- 0x0c..0x0f: bitwise-inverted IEEE 802.3 CRC32 over [0x100..img_len)
+- 0x10..0x2f: software version string (zero-padded)
+- 0x30..0x4f: hardware/build tag string (zero-padded)
+
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
+---
+ CMakeLists.txt    |   1 +
+ src/mkvnpt-hdr2.c | 271 ++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 272 insertions(+)
+ create mode 100644 src/mkvnpt-hdr2.c
+
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index 11a3357..8e2630d 100644
 --- a/CMakeLists.txt
@@ -287,3 +311,6 @@ index 0000000..09dcfdd
 +	usage(argv[0]);
 +	return 2;
 +}
+-- 
+2.47.3
+

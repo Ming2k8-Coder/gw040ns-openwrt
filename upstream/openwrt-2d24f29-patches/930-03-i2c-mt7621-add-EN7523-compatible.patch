@@ -7,7 +7,7 @@ Add the "airoha,en7523-i2c" OF match entry.
 Based on prior EN7523 I2C enablement by Matheus Sampaio Queiroga
 <srherobrine20@gmail.com> (Sirherobrine23/airoha_kernel e42eada9caac).
 
-Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 ---
 --- a/drivers/i2c/busses/i2c-mt7621.c	2026-12-20 12:59:15.511077292 +0700
 +++ b/drivers/i2c/busses/i2c-mt7621.c	2026-12-20 12:59:15.511144035 +0700

@@ -25,5 +25,5 @@ See `SERIES.txt` (`overlay/target/linux/airoha/patches-6.18/402-08-thermal-airoh
 
 ## DCO Template (Replace Before Submission)
 ```text
-Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 ```

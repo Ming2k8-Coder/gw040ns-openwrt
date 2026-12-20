@@ -10,7 +10,7 @@ airoha_gdm_dev (Linux 6.18.68).
 
 Signed-off-by: Benjamin Larsson <banan@ludd.ltu.se>
 Signed-off-by: Matheus Sampaio Queiroga <srherobrine20@gmail.com>
-Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 ---
 --- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 12:56:38.363305542 +0700
 +++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 13:00:28.107514283 +0700

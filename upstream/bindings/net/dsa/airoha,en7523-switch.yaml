@@ -7,7 +7,7 @@ $schema: http://devicetree.org/meta-schemas/core.yaml#
 title: Airoha EN7523 Integrated MT7530 MMIO Ethernet Switch
 
 maintainers:
-  - <Submitter Real Name> <<submitter@email.example>>
+  - Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 
 description: |
   Internal 4-port Gigabit Ethernet switch integrated in Airoha/EcoNet EN7523

@@ -1,0 +1,4104 @@
+From 26a3a514e5d1b790305016eb30331d48f4edacc4 Mon Sep 17 00:00:00 2001
+From: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
+Date: Sun, 20 Dec 2026 14:35:24 +0700
+Subject: [PATCH 3/7] airoha: en7523: add Ethernet, MT7530 DSA, I2C, pinctrl
+ and SoC DTSI nodes
+
+Enable reusable Airoha EN7523 SoC peripherals rebased onto upstream
+airoha_gdm_dev (Linux 6.18.68), including the airoha_gdm_dev compile fixes
+and non-interactive Kconfig defaults:
+- airoha_eth EN7523 Frame Engine & QDMA support (Benjamin Larsson, Matheus Sampaio Queiroga)
+- MT7530 MMIO 4x GbE DSA switch support (Matheus Sampaio Queiroga)
+- i2c-mt7621 EN7523 SIF compatible
+- pinctrl TX_DISABLE pad exclusion & clk-en7523 reset pulse (Long Ngo Tien)
+- SoC peripheral nodes in en7523.dtsi (disabled by default)
+
+Note: Confirm upstream author Ack/Signed-off-by tags for rebased inherited
+patches before merging upstream.
+
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
+---
+ target/linux/airoha/dts/en7523.dtsi           |  204 +-
+ target/linux/airoha/en7523/config-6.18        |   71 +-
+ ...TX-disable-pad-from-EN7523-pon-group.patch |   46 +
+ ...clk-en7523-add-reset-pulse-operation.patch |   66 +
+ ...01-net-dsa-mt7530-Add-EN7523-support.patch |  171 +
+ ...530-Enable-LED-controller-for-EN7523.patch |   84 +
+ ...-03-i2c-mt7621-add-EN7523-compatible.patch |   21 +
+ ...locate-GDM-ports-before-QDMA-hw-init.patch |   69 +
+ ...05-net-airoha-Add-EN7523-SoC-support.patch | 3008 +++++++++++++++++
+ ...ha-en7523-airoha-gdm-dev-build-fixes.patch |   50 +
+ 10 files changed, 3752 insertions(+), 38 deletions(-)
+ create mode 100644 target/linux/airoha/patches-6.18/202-29-pinctrl-airoha-exclude-TX-disable-pad-from-EN7523-pon-group.patch
+ create mode 100644 target/linux/airoha/patches-6.18/202-30-clk-en7523-add-reset-pulse-operation.patch
+ create mode 100644 target/linux/airoha/patches-6.18/930-01-net-dsa-mt7530-Add-EN7523-support.patch
+ create mode 100644 target/linux/airoha/patches-6.18/930-02-net-dsa-mt7530-Enable-LED-controller-for-EN7523.patch
+ create mode 100644 target/linux/airoha/patches-6.18/930-03-i2c-mt7621-add-EN7523-compatible.patch
+ create mode 100644 target/linux/airoha/patches-6.18/930-04-net-airoha-allocate-GDM-ports-before-QDMA-hw-init.patch
+ create mode 100644 target/linux/airoha/patches-6.18/930-05-net-airoha-Add-EN7523-SoC-support.patch
+ create mode 100644 target/linux/airoha/patches-6.18/930-06-net-airoha-en7523-airoha-gdm-dev-build-fixes.patch
+
+diff --git a/target/linux/airoha/dts/en7523.dtsi b/target/linux/airoha/dts/en7523.dtsi
+index 98c902f..17f9683 100644
+--- a/target/linux/airoha/dts/en7523.dtsi
++++ b/target/linux/airoha/dts/en7523.dtsi
+@@ -21,7 +21,7 @@
+ 			reg = <0x84000000 0xA00000>;
+ 		};
+ 
+-		npu_flag@84B0000 {
++		npu_flag@84b00000 {
+ 			no-map;
+ 			reg = <0x84B00000 0x100000>;
+ 		};
+@@ -86,7 +86,7 @@
+ 	};
+ 
+ 	scu: system-controller@1fa20000 {
+-		compatible = "airoha,en7523-scu";
++		compatible = "airoha,en7523-scu", "syscon";
+ 		reg = <0x1fa20000 0x400>,
+ 		      <0x1fb00000 0x1000>;
+ 		#clock-cells = <1>;
+@@ -126,25 +126,6 @@
+ 		status = "okay";
+ 	};
+ 
+-	gpio0: gpio@1fbf0200 {
+-		compatible = "airoha,en7523-gpio";
+-		reg = <0x1fbf0204 0x4>,
+-		      <0x1fbf0200 0x4>,
+-		      <0x1fbf0220 0x4>,
+-		      <0x1fbf0214 0x4>;
+-		gpio-controller;
+-		#gpio-cells = <2>;
+-	};
+-
+-	gpio1: gpio@1fbf0270 {
+-		compatible = "airoha,en7523-gpio";
+-		reg = <0x1fbf0270 0x4>,
+-		      <0x1fbf0260 0x4>,
+-		      <0x1fbf0264 0x4>,
+-		      <0x1fbf0278 0x4>;
+-		gpio-controller;
+-		#gpio-cells = <2>;
+-	};
+ 
+ 	pcie0: pcie@1fa91000 {
+ 		compatible = "airoha,en7523-pcie", "mediatek,mt7622-pcie";
+@@ -207,7 +188,7 @@
+ 	spi_ctrl: spi@1fa10000 {
+ 		compatible = "airoha,en7523-snand", "airoha,en7581-snand";
+ 		reg = <0x1fa10000 0x140>,
+-		      <0x1fa11000 0x160>;
++		      <0x1fa11000 0x1000>;
+ 
+ 		clocks = <&scu EN7523_CLK_SPI>;
+ 		clock-names = "spi";
+@@ -223,4 +204,183 @@
+ 			spi-rx-bus-width = <2>;
+ 		};
+ 	};
++
++	scu_reg: syscon@1fb00000 {
++		compatible = "airoha,en7523-scu-regs", "syscon";
++		reg = <0x1fb00000 0x1000>;
++	};
++
++	i2cclock: i2cclock {
++		#clock-cells = <0>;
++		compatible = "fixed-clock";
++		clock-frequency = <20000000>;
++	};
++
++	i2c0: i2c@1fbf8000 {
++		compatible = "airoha,en7523-i2c";
++		reg = <0x1fbf8000 0x100>;
++		clocks = <&i2cclock>;
++		clock-frequency = <100000>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++		status = "disabled";
++	};
++
++	system-controller@1fbf0200 {
++		compatible = "syscon", "simple-mfd";
++		reg = <0x1fbf0200 0xc0>;
++
++		en7523_pinctrl: pinctrl {
++			compatible = "airoha,en7523-pinctrl";
++			airoha,chip-scu = <&scu>;
++			interrupt-parent = <&gic>;
++			interrupts = <GIC_SPI 26 IRQ_TYPE_LEVEL_HIGH>;
++			gpio-controller;
++			#gpio-cells = <2>;
++			interrupt-controller;
++			#interrupt-cells = <2>;
++			gpio-ranges = <&en7523_pinctrl 0 12 30>;
++
++			pon_pins: pon {
++				mux {
++					function = "pon";
++					groups = "pon";
++				};
++			};
++		};
++	};
++
++	eth: ethernet@1fb50000 {
++		compatible = "airoha,en7523-eth";
++		reg = <0x1fb50000 0x2600>,
++		      <0x1fb54000 0x2000>,
++		      <0x1fb56000 0x2000>,
++		      <0x1fbf9000 0x1000>;
++		reg-names = "fe", "qdma0", "qdma1", "gdmp";
++		resets = <&scu EN7523_FE_RST>,
++			 <&scu EN7523_FE_PDMA_RST>,
++			 <&scu EN7523_FE_QDMA_RST>,
++			 <&scu EN7523_DUAL_HSI0_MAC_RST>,
++			 <&scu EN7523_DUAL_HSI1_MAC_RST>,
++			 <&scu EN7523_HSI_MAC_RST>,
++			 <&scu EN7523_GDMP_RST>;
++		reset-names = "fe", "pdma", "qdma",
++			      "hsi0-mac", "hsi1-mac", "hsi-mac", "gdmp";
++		interrupts = <GIC_SPI 37 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 55 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 56 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 57 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 38 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 58 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 59 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 49 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 64 IRQ_TYPE_LEVEL_HIGH>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++		status = "disabled";
++
++		gdm1: ethernet@1 {
++			compatible = "airoha,eth-mac";
++			reg = <1>;
++			phy-mode = "internal";
++			status = "disabled";
++
++			fixed-link {
++				speed = <10000>;
++				full-duplex;
++				pause;
++			};
++		};
++
++		gdm2: ethernet@2 {
++			compatible = "airoha,eth-mac";
++			reg = <2>;
++			phy-mode = "internal";
++			status = "disabled";
++		};
++	};
++
++	switch: switch@1fb58000 {
++		compatible = "airoha,en7523-switch";
++		reg = <0x1fb58000 0x8000>;
++		resets = <&scu EN7523_GSW_RST>;
++		interrupt-controller;
++		#interrupt-cells = <1>;
++		interrupt-parent = <&gic>;
++		interrupts = <GIC_SPI 31 IRQ_TYPE_LEVEL_HIGH>;
++		#address-cells = <1>;
++		#size-cells = <1>;
++		status = "disabled";
++
++		ports {
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			gsw_port1: port@1 {
++				reg = <1>;
++				label = "lan1";
++				phy-mode = "internal";
++				phy-handle = <&gsw_phy1>;
++			};
++
++			gsw_port2: port@2 {
++				reg = <2>;
++				label = "lan2";
++				phy-mode = "internal";
++				phy-handle = <&gsw_phy2>;
++			};
++
++			gsw_port3: port@3 {
++				reg = <3>;
++				label = "lan3";
++				phy-mode = "internal";
++				phy-handle = <&gsw_phy3>;
++			};
++
++			gsw_port4: port@4 {
++				reg = <4>;
++				label = "lan4";
++				phy-mode = "internal";
++				phy-handle = <&gsw_phy4>;
++			};
++
++			port@6 {
++				reg = <6>;
++				ethernet = <&gdm1>;
++				phy-mode = "internal";
++
++				fixed-link {
++					speed = <10000>;
++					full-duplex;
++					pause;
++				};
++			};
++		};
++
++		mdio: mdio {
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			gsw_phy1: ethernet-phy@9 {
++				compatible = "ethernet-phy-ieee802.3-c22";
++				reg = <9>;
++			};
++
++			gsw_phy2: ethernet-phy@a {
++				compatible = "ethernet-phy-ieee802.3-c22";
++				reg = <10>;
++			};
++
++			gsw_phy3: ethernet-phy@b {
++				compatible = "ethernet-phy-ieee802.3-c22";
++				reg = <11>;
++			};
++
++			gsw_phy4: ethernet-phy@c {
++				compatible = "ethernet-phy-ieee802.3-c22";
++				reg = <12>;
++			};
++		};
++	};
+ };
+diff --git a/target/linux/airoha/en7523/config-6.18 b/target/linux/airoha/en7523/config-6.18
+index 269e8ed..e1a0b83 100644
+--- a/target/linux/airoha/en7523/config-6.18
++++ b/target/linux/airoha/en7523/config-6.18
+@@ -1,4 +1,5 @@
+ CONFIG_AIROHA_CPU_PM_DOMAIN=y
++CONFIG_AIROHA_THERMAL=y
+ CONFIG_AIROHA_WATCHDOG=y
+ CONFIG_ALIGNMENT_TRAP=y
+ CONFIG_ARCH_32BIT_OFF_T=y
+@@ -16,15 +17,16 @@ CONFIG_ARCH_SELECT_MEMORY_MODEL=y
+ CONFIG_ARCH_SPARSEMEM_ENABLE=y
+ CONFIG_ARCH_STACKWALK=y
+ CONFIG_ARCH_SUSPEND_POSSIBLE=y
++CONFIG_ARCH_USES_CFI_GENERIC_LLVM_PASS=y
+ CONFIG_ARM=y
+ CONFIG_ARM_AMBA=y
+ CONFIG_ARM_ARCH_TIMER=y
+ CONFIG_ARM_ARCH_TIMER_EVTSTREAM=y
+ CONFIG_ARM_CPU_SUSPEND=y
+ CONFIG_ARM_GIC=y
++CONFIG_ARM_GIC_ITS_PARENT=y
+ CONFIG_ARM_GIC_V3=y
+ CONFIG_ARM_GIC_V3_ITS=y
+-CONFIG_ARM_GIC_V3_ITS_PCI=y
+ CONFIG_ARM_HAS_GROUP_RELOCS=y
+ CONFIG_ARM_HEAVY_MB=y
+ # CONFIG_ARM_HIGHBANK_CPUIDLE is not set
+@@ -42,15 +44,13 @@ CONFIG_ATAGS=y
+ CONFIG_AUTO_ZRELADDR=y
+ CONFIG_BINFMT_FLAT_ARGVP_ENVP_ON_STACK=y
+ CONFIG_BLK_DEV_SD=y
+-CONFIG_BLK_MQ_PCI=y
+ CONFIG_BLK_PM=y
+ CONFIG_BSD_PROCESS_ACCT=y
+ CONFIG_BSD_PROCESS_ACCT_V3=y
+ CONFIG_CACHE_L2X0=y
+-CONFIG_CC_HAVE_STACKPROTECTOR_TLS=y
+ CONFIG_CLONE_BACKWARDS=y
+-CONFIG_CMDLINE="rootfstype=squashfs,jffs2"
+-CONFIG_CMDLINE_FROM_BOOTLOADER=y
++CONFIG_CMDLINE="root= rootfstype=squashfs,jffs2"
++CONFIG_CMDLINE_EXTEND=y
+ CONFIG_COMMON_CLK=y
+ CONFIG_COMMON_CLK_EN7523=y
+ CONFIG_COMPACT_UNEVICTABLE_DEFAULT=1
+@@ -79,9 +79,11 @@ CONFIG_CPU_TLB_V7=y
+ CONFIG_CPU_V7=y
+ CONFIG_CRC16=y
+ CONFIG_CRYPTO_DEFLATE=y
++CONFIG_CRYPTO_ECB=y
+ CONFIG_CRYPTO_HASH_INFO=y
+ CONFIG_CRYPTO_LIB_BLAKE2S_ARCH=y
+ CONFIG_CRYPTO_LIB_GF128MUL=y
++CONFIG_CRYPTO_LIB_SHA256_ARCH=y
+ CONFIG_CRYPTO_LIB_UTILS=y
+ CONFIG_CRYPTO_LZO=y
+ CONFIG_CRYPTO_ZSTD=y
+@@ -90,7 +92,10 @@ CONFIG_DCACHE_WORD_ACCESS=y
+ CONFIG_DEBUG_INFO=y
+ CONFIG_DEBUG_LL_INCLUDE="mach/debug-macro.S"
+ CONFIG_DEBUG_MISC=y
+-CONFIG_DMA_OPS=y
++CONFIG_DECOMPRESS_XZ=y
++CONFIG_DEV_COREDUMP=y
++CONFIG_DMA_NEED_SYNC=y
++CONFIG_DMA_OPS_HELPERS=y
+ CONFIG_DTC=y
+ CONFIG_EDAC_ATOMIC_SCRUB=y
+ CONFIG_EDAC_SUPPORT=y
+@@ -103,13 +108,13 @@ CONFIG_FWNODE_MDIO=y
+ CONFIG_FWNODE_PCS=y
+ CONFIG_FW_LOADER_PAGED_BUF=y
+ CONFIG_FW_LOADER_SYSFS=y
+-CONFIG_GCC_ASM_GOTO_OUTPUT_WORKAROUND=y
+ CONFIG_GENERIC_ALLOCATOR=y
+ CONFIG_GENERIC_ARCH_TOPOLOGY=y
+ CONFIG_GENERIC_BUG=y
+ CONFIG_GENERIC_CLOCKEVENTS=y
+ CONFIG_GENERIC_CLOCKEVENTS_BROADCAST=y
+ CONFIG_GENERIC_CPU_AUTOPROBE=y
++CONFIG_GENERIC_CPU_DEVICES=y
+ CONFIG_GENERIC_CPU_VULNERABILITIES=y
+ CONFIG_GENERIC_EARLY_IOREMAP=y
+ CONFIG_GENERIC_GETTIMEOFDAY=y
+@@ -131,11 +136,11 @@ CONFIG_GENERIC_SMP_IDLE_THREAD=y
+ CONFIG_GENERIC_STRNCPY_FROM_USER=y
+ CONFIG_GENERIC_STRNLEN_USER=y
+ CONFIG_GENERIC_TIME_VSYSCALL=y
+-CONFIG_GENERIC_VDSO_32=y
+ CONFIG_GPIOLIB_IRQCHIP=y
+ CONFIG_GPIO_CDEV=y
+ CONFIG_GPIO_EN7523=y
+ CONFIG_GPIO_GENERIC=y
++CONFIG_GRO_CELLS=y
+ # CONFIG_HARDEN_BRANCH_HISTORY is not set
+ # CONFIG_HARDEN_BRANCH_PREDICTOR is not set
+ CONFIG_HARDIRQS_SW_RESEND=y
+@@ -150,6 +155,7 @@ CONFIG_HOTPLUG_CPU=y
+ CONFIG_HW_RANDOM=y
+ CONFIG_HW_RANDOM_AIROHA=y
+ CONFIG_HZ_FIXED=0
++# CONFIG_INITRAMFS_FORCE is not set
+ CONFIG_INITRAMFS_SOURCE=""
+ # CONFIG_IOMMUFD is not set
+ # CONFIG_IOMMU_DEBUGFS is not set
+@@ -161,6 +167,8 @@ CONFIG_IRQSTACKS=y
+ CONFIG_IRQ_DOMAIN=y
+ CONFIG_IRQ_DOMAIN_HIERARCHY=y
+ CONFIG_IRQ_FORCED_THREADING=y
++CONFIG_IRQ_MSI_IOMMU=y
++CONFIG_IRQ_MSI_LIB=y
+ CONFIG_IRQ_TIME_ACCOUNTING=y
+ CONFIG_IRQ_WORK=y
+ # CONFIG_LEDS_BRIGHTNESS_HW_CHANGED is not set
+@@ -169,16 +177,16 @@ CONFIG_LOCK_DEBUGGING_SUPPORT=y
+ CONFIG_LOCK_SPIN_ON_OWNER=y
+ CONFIG_LZO_COMPRESS=y
+ CONFIG_LZO_DECOMPRESS=y
++CONFIG_MANGLE_BOOTARGS=y
+ # CONFIG_MDIO_AIROHA is not set
+ CONFIG_MDIO_BUS=y
+-CONFIG_MDIO_DEVICE=y
+-CONFIG_MDIO_DEVRES=y
+ # CONFIG_MFD_AIROHA_GPIO_SYSCTL is not set
+ CONFIG_MFD_SYSCON=y
+ CONFIG_MIGHT_HAVE_CACHE_L2X0=y
+ CONFIG_MIGRATION=y
+ CONFIG_MMU_LAZY_TLB_REFCOUNT=y
+ CONFIG_MODULES_USE_ELF_REL=y
++CONFIG_MTD_CMDLINE_PARTS=y
+ CONFIG_MTD_NAND_CORE=y
+ CONFIG_MTD_NAND_ECC=y
+ CONFIG_MTD_NAND_ECC_SW_HAMMING=y
+@@ -196,6 +204,12 @@ CONFIG_NEED_SRCU_NMI_SAFE=y
+ CONFIG_NET_AIROHA=y
+ # CONFIG_NET_AIROHA_FLOW_STATS is not set
+ CONFIG_NET_AIROHA_NPU=y
++CONFIG_NET_DEVLINK=y
++CONFIG_NET_DSA=y
++CONFIG_NET_DSA_MT7530=y
++# CONFIG_NET_DSA_MT7530_MDIO is not set
++CONFIG_NET_DSA_MT7530_MMIO=y
++CONFIG_NET_DSA_TAG_MTK=y
+ CONFIG_NET_EGRESS=y
+ CONFIG_NET_FLOW_LIMIT=y
+ CONFIG_NET_INGRESS=y
+@@ -208,6 +222,7 @@ CONFIG_NO_HZ_COMMON=y
+ CONFIG_NO_HZ_IDLE=y
+ CONFIG_NR_CPUS=2
+ CONFIG_NVMEM=y
++CONFIG_NVMEM_AIROHA_SMC_EFUSES=y
+ CONFIG_NVMEM_LAYOUTS=y
+ CONFIG_NVMEM_SYSFS=y
+ CONFIG_OF=y
+@@ -222,7 +237,6 @@ CONFIG_OLD_SIGACTION=y
+ CONFIG_OLD_SIGSUSPEND3=y
+ CONFIG_OUTER_CACHE=y
+ CONFIG_OUTER_CACHE_SYNC=y
+-CONFIG_PADATA=y
+ CONFIG_PAGE_BLOCK_MAX_ORDER=10
+ CONFIG_PAGE_OFFSET=0xC0000000
+ CONFIG_PAGE_POOL=y
+@@ -240,10 +254,15 @@ CONFIG_PCI_MSI=y
+ # CONFIG_PCS_AIROHA_AN7581 is not set
+ # CONFIG_PCS_AIROHA_AN7583 is not set
+ CONFIG_PERF_USE_VMALLOC=y
++CONFIG_PER_VMA_LOCK=y
+ CONFIG_PGTABLE_LEVELS=2
+ CONFIG_PHYLIB=y
+ CONFIG_PHYLIB_LEDS=y
+-CONFIG_PHY_AIROHA_PCIE=y
++CONFIG_PHYLINK=y
++# CONFIG_PHY_AIROHA_AN7581_PCIE is not set
++# CONFIG_PHY_AIROHA_AN7581_USB is not set
++# CONFIG_PHY_AIROHA_AN7583_PCIE is not set
++# CONFIG_PHY_AIROHA_AN7583_USB is not set
+ CONFIG_PINCTRL=y
+ CONFIG_PINCTRL_AIROHA=y
+ # CONFIG_PINCTRL_AIROHA_AN7563 is not set
+@@ -254,15 +273,17 @@ CONFIG_PINCTRL_AIROHA_EN7523=y
+ # CONFIG_PINCTRL_AIROHA_EN7528 is not set
+ CONFIG_PM=y
+ CONFIG_PM_CLK=y
+-CONFIG_PREEMPT_NONE_BUILD=y
++CONFIG_PM_GENERIC_DOMAINS=y
++CONFIG_PM_GENERIC_DOMAINS_OF=y
+ CONFIG_PTP_1588_CLOCK_OPTIONAL=y
+ CONFIG_PWM=y
+ # CONFIG_PWM_AIROHA is not set
+-CONFIG_PWM_SYSFS=y
+ CONFIG_RANDSTRUCT_NONE=y
+ CONFIG_RAS=y
+ CONFIG_RATIONAL=y
++CONFIG_RD_XZ=y
+ CONFIG_REGMAP=y
++CONFIG_REGMAP_IRQ=y
+ CONFIG_REGMAP_MMIO=y
+ CONFIG_RESET_CONTROLLER=y
+ CONFIG_RFS_ACCEL=y
+@@ -276,7 +297,6 @@ CONFIG_SERIAL_8250_FSL=y
+ # CONFIG_SERIAL_8250_SHARE_IRQ is not set
+ CONFIG_SERIAL_MCTRL_GPIO=y
+ CONFIG_SERIAL_OF_PLATFORM=y
+-CONFIG_SGL_ALLOC=y
+ CONFIG_SG_POOL=y
+ CONFIG_SMP=y
+ CONFIG_SMP_ON_UP=y
+@@ -284,7 +304,6 @@ CONFIG_SOCK_RX_QUEUE_MAPPING=y
+ CONFIG_SOFTIRQ_ON_OWN_STACK=y
+ CONFIG_SPARSE_IRQ=y
+ CONFIG_SPI=y
+-CONFIG_SPI_AIROHA_EN7523=y
+ CONFIG_SPI_AIROHA_SNFI=y
+ CONFIG_SPI_MASTER=y
+ CONFIG_SPI_MEM=y
+@@ -293,6 +312,11 @@ CONFIG_STACKTRACE=y
+ CONFIG_SWPHY=y
+ CONFIG_SWP_EMULATE=y
+ CONFIG_SYS_SUPPORTS_APM_EMULATION=y
++CONFIG_THERMAL=y
++CONFIG_THERMAL_DEFAULT_GOV_STEP_WISE=y
++CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS=0
++CONFIG_THERMAL_GOV_STEP_WISE=y
++CONFIG_THERMAL_OF=y
+ CONFIG_THREAD_INFO_IN_TASK=y
+ CONFIG_TICK_CPU_ACCOUNTING=y
+ CONFIG_TIMER_OF=y
+@@ -306,9 +330,11 @@ CONFIG_USB=y
+ CONFIG_USB_COMMON=y
+ CONFIG_USB_SUPPORT=y
+ CONFIG_USB_XHCI_HCD=y
++# CONFIG_USB_XHCI_MTK is not set
+ # CONFIG_USB_XHCI_PLATFORM is not set
+ CONFIG_USE_OF=y
+ # CONFIG_VFP is not set
++CONFIG_WANT_DEV_COREDUMP=y
+ CONFIG_WATCHDOG_CORE=y
+ # CONFIG_WQ_POWER_EFFICIENT_DEFAULT is not set
+ CONFIG_XPS=y
+@@ -322,3 +348,16 @@ CONFIG_ZLIB_INFLATE=y
+ CONFIG_ZSTD_COMMON=y
+ CONFIG_ZSTD_COMPRESS=y
+ CONFIG_ZSTD_DECOMPRESS=y
++
++CONFIG_I2C_MT7621=y
++CONFIG_JFFS2_FS=y
++CONFIG_JFFS2_FS_DEBUG=0
++CONFIG_MEDIATEK_GE_SOC_PHY=y
++CONFIG_MTD_BLOCK=y
++CONFIG_MTD_CMDLINE_PARTS=y
++CONFIG_NET_DSA=y
++CONFIG_NET_DSA_MT7530=y
++# CONFIG_NET_DSA_MT7530_MDIO is not set
++CONFIG_NET_DSA_MT7530_MMIO=y
++CONFIG_NET_DSA_TAG_MTK=y
++CONFIG_SQUASHFS_XZ=y
+diff --git a/target/linux/airoha/patches-6.18/202-29-pinctrl-airoha-exclude-TX-disable-pad-from-EN7523-pon-group.patch b/target/linux/airoha/patches-6.18/202-29-pinctrl-airoha-exclude-TX-disable-pad-from-EN7523-pon-group.patch
+new file mode 100644
+index 0000000..58b3da5
+--- /dev/null
++++ b/target/linux/airoha/patches-6.18/202-29-pinctrl-airoha-exclude-TX-disable-pad-from-EN7523-pon-group.patch
+@@ -0,0 +1,46 @@
++From: econet-42x6 port <local>
++Subject: [PATCH] pinctrl: airoha: exclude the TX_DISABLE pad from the EN7523 "pon" group
++
++The EN7523 "pon" pin group as introduced together with the SoC support
++lists pins 28..33, i.e. GPIO16..GPIO21.  Pin 28 is GPIO16, which on the
++EcoNet vGP-42X6V1 (and on the EN751221 reference design) is the
++board-level TX_DISABLE line of the optical frontend and is therefore
++consumed as a *GPIO* by the xPON PHY driver:
++
++    priv->tx_disable_gpio =
++        devm_gpiod_get(dev, "tx-disable", GPIOD_OUT_HIGH);   /* not optional */
++
++Applying the "pon" mux state claims every pin of the group through
++pin_request(), so the GPIO request for that very same pad is refused:
++
++    pinctrl-airoha-en7523 ...: pin gpio16 already requested by 1faf0000.phy;
++                               cannot claim for 1fbf0200.system-controller:pinctrl:528
++    pinctrl-airoha-en7523 ...: error -EINVAL: pin-28 (...:pinctrl:528)
++    airoha-xpon-phy 1faf0000.phy: error -EINVAL: failed to get TX disable GPIO
++    airoha-xpon-phy 1faf0000.phy: probe with driver airoha-xpon-phy failed with error -22
++
++which leaves the whole xPON stack unprobed (/sys/class/xpon empty, OMCI
++commands returning -ENODEV).
++
++Drop pin 28 from the group so that the PON-owned pads are muxed while
++GPIO16 keeps its split ownership, exactly as described in
++phy-airoha-xpon.c:
++
++    "PON pad routing belongs to pinctrl.  In particular GPIO16 is the
++     board-level TX_DISABLE line on the EN751221 reference design while
++     GPIO17..20 remain owned by the PON hardware."
++
++This mirrors the downstream fix (930-264: pon_pins { 16..20 } -> { 29..33 }).
++The PON_MODE register bit written by airoha_pinmux_set_mux() is unchanged.
++
++--- a/drivers/pinctrl/airoha/pinctrl-en7523.c
+++++ b/drivers/pinctrl/airoha/pinctrl-en7523.c
++@@ -330,7 +330,7 @@
++ 	PINCTRL_PIN(41, "pcie_reset1"),
++ };
++ 
++-static const int pon_pins[] = { 28, 29, 30, 31, 32, 33 };
+++static const int pon_pins[] = { 29, 30, 31, 32, 33 };
++ static const int pon_tod_1pps_pins[] = { 21 };
++ static const int gsw_tod_1pps_pins[] = { 21 };
++ static const int sipo_pins[] = { 13, 38 };
+diff --git a/target/linux/airoha/patches-6.18/202-30-clk-en7523-add-reset-pulse-operation.patch b/target/linux/airoha/patches-6.18/202-30-clk-en7523-add-reset-pulse-operation.patch
+new file mode 100644
+index 0000000..91c5b62
+--- /dev/null
++++ b/target/linux/airoha/patches-6.18/202-30-clk-en7523-add-reset-pulse-operation.patch
+@@ -0,0 +1,66 @@
++From: econet-42x6 port <local>
++Subject: [PATCH] clk: en7523: add reset pulse operation
++
++Port of the downstream patch 930-117 (Sirherobrine23).  airoha_xpon_probe()
++calls reset_control_reset() on its "mac" reset line (airoha_xpon.c:428,
++priv->mac_reset from devm_reset_control_get_optional_exclusive(dev, "mac")):
++
++    ret = reset_control_reset(priv->mac_reset);
++    if (ret) { dev_err(dev, "failed to reset xPON MAC: %d\n", ret); return ret; }
++
++reset_control_reset() returns -ENOTSUPP when the provider has no ->reset()
++callback (drivers/reset/core.c:366) and the EN7523 SCU reset controller only
++implemented assert/deassert/status, so every xPON probe failed with:
++
++    airoha-xpon 1fb60000.xmac: resetting GPON MAC before session start
++    airoha-xpon 1fb60000.xmac: failed to reset xPON MAC: -524   (-ENOTSUPP)
++    airoha-xpon 1fb60000.xmac: error -ENOTSUPP: error on register OMCI
++    airoha-xpon 1fb60000.xmac: probe with driver airoha-xpon failed with error -524
++
++Add the atomic assert/delay/deassert pulse, using the same long-pulse id list
++as the downstream patch (RST_NR_PER_BANK + {0,4,17}); every other reset,
++including EN7523_XPON_MAC_RST (=41), gets the short 10-50us pulse.
++The deterministic 'val' initialisation from the downstream patch is already
++present in this kernel (u32 val = 0), so that hunk is intentionally dropped.
++---
++--- a/drivers/clk/clk-en7523.c
+++++ b/drivers/clk/clk-en7523.c
++@@ -1055,6 +1055,30 @@
++ 	return en7523_reset_update(rcdev, id, false);
++ }
++ 
+++static bool en7523_reset_needs_long_pulse(unsigned long id)
+++{
+++	return id == RST_NR_PER_BANK + 0 ||
+++	       id == RST_NR_PER_BANK + 4 ||
+++	       id == RST_NR_PER_BANK + 17;
+++}
+++
+++static int en7523_reset_reset(struct reset_controller_dev *rcdev,
+++			      unsigned long id)
+++{
+++	int err;
+++
+++	err = en7523_reset_assert(rcdev, id);
+++	if (err)
+++		return err;
+++
+++	if (en7523_reset_needs_long_pulse(id))
+++		usleep_range(5000, 6000);
+++	else
+++		usleep_range(10, 50);
+++
+++	return en7523_reset_deassert(rcdev, id);
+++}
+++
++ static int en7523_reset_status(struct reset_controller_dev *rcdev,
++ 			       unsigned long id)
++ {
++@@ -1086,6 +1110,7 @@
++ static const struct reset_control_ops en7581_reset_ops = {
++ 	.assert = en7523_reset_assert,
++ 	.deassert = en7523_reset_deassert,
+++	.reset = en7523_reset_reset,
++ 	.status = en7523_reset_status,
++ };
++ 
+diff --git a/target/linux/airoha/patches-6.18/930-01-net-dsa-mt7530-Add-EN7523-support.patch b/target/linux/airoha/patches-6.18/930-01-net-dsa-mt7530-Add-EN7523-support.patch
+new file mode 100644
+index 0000000..e565095
+--- /dev/null
++++ b/target/linux/airoha/patches-6.18/930-01-net-dsa-mt7530-Add-EN7523-support.patch
+@@ -0,0 +1,171 @@
++From 4aad5feee061d5298a0c801168534fdf41b167a8 Mon Sep 17 00:00:00 2001
++From: Matheus Sampaio Queiroga <srherobrine20@gmail.com>
++Date: Thu, 8 Jan 2026 23:23:54 -0300
++Subject: [PATCH] net: dsa: mt7530: Add EN7523 support
++
++Add Airoha EN7523 Switch support. This is based on Airoha EN7581 that is
++based on Mediatek MT7988 Switch.
++
++Signed-off-by: Matheus Sampaio Queiroga <srherobrine20@gmail.com>
++---
++ drivers/net/dsa/mt7530-mmio.c |  1 +
++ drivers/net/dsa/mt7530.c      | 25 +++++++++++++++++++++++--
++ drivers/net/dsa/mt7530.h      | 34 +++++++++++++++++++++++++++++-----
++ 3 files changed, 53 insertions(+), 7 deletions(-)
++
++diff --git a/drivers/net/dsa/mt7530-mmio.c b/drivers/net/dsa/mt7530-mmio.c
++index 1065671bcd..8dd7379040 100644
++--- a/drivers/net/dsa/mt7530-mmio.c
+++++ b/drivers/net/dsa/mt7530-mmio.c
++@@ -11,6 +11,7 @@
++ #include "mt7530.h"
++ 
++ static const struct of_device_id mt7988_of_match[] = {
+++	{ .compatible = "airoha,en7523-switch", .data = &mt753x_table[ID_EN7523], },
++ 	{ .compatible = "airoha,an7583-switch", .data = &mt753x_table[ID_AN7583], },
++ 	{ .compatible = "airoha,en7581-switch", .data = &mt753x_table[ID_EN7581], },
++ 	{ .compatible = "econet,en7528-switch", .data = &mt753x_table[ID_EN7528], },
++diff --git a/drivers/net/dsa/mt7530.c b/drivers/net/dsa/mt7530.c
++index b2abb065d1..d6509b3c69 100644
++--- a/drivers/net/dsa/mt7530.c
+++++ b/drivers/net/dsa/mt7530.c
++@@ -1353,7 +1353,8 @@ mt753x_cpu_port_enable(struct dsa_switch *ds, int port)
++ 	 * is affine to the inbound user port.
++ 	 */
++ 	if (priv->id == ID_MT7531 || priv->id == ID_MT7988 ||
++-	    priv->id == ID_EN7581 || priv->id == ID_AN7583)
+++	    priv->id == ID_EN7581 || priv->id == ID_AN7583 ||
+++			priv->id == ID_EN7523)
++ 		mt7530_set(priv, MT7531_CFC, MT7531_CPU_PMAP(BIT(port)));
++ 
++ 	/* CPU port gets connected to all user ports of
++@@ -2688,7 +2689,7 @@ mt7531_setup_common(struct dsa_switch *ds)
++ 	mt7530_set(priv, MT753X_AGC, LOCAL_EN);
++ 
++ 	/* Enable Special Tag for rx frames */
++-	if (priv->id == ID_EN7581 || priv->id == ID_AN7583)
+++	if (priv->id == ID_EN7581 || priv->id == ID_AN7583 || priv->id == ID_EN7523)
++ 		mt7530_write(priv, MT753X_CPORT_SPTAG_CFG,
++ 			     CPORT_SW2FE_STAG_EN | CPORT_FE2SW_STAG_EN);
++ 
++@@ -3383,6 +3384,16 @@ static int mt7988_setup(struct dsa_switch *ds)
++ 			   AN7583_CSR_PHY_CORE_REG_CLK_SEL |
++ 			   FIELD_PREP(AN7583_CSR_ETHER_AFE_PWD, 0));
++ 
+++	if (priv->id == ID_EN7523) {
+++		mt7530_set(priv, MT753X_PMCR_P(6), MT7530_RXCRC_EN |
+++			   PMCR_IFG_XMIT(1) |
+++			   PMCR_MAC_MODE |
+++			   PMCR_BACKOFF_EN |
+++			   PMCR_BACKPR_EN);
+++		mt7530_set(priv, MT7530_DBGGCR, CPORT_RXG_BUSY);
+++		mt7530_write(priv, MT7530_CKGCR, LPI_TXIDLE_THD(0xFF));
+++	}
+++
++ 	/* Reset the switch PHYs */
++ 	mt7530_write(priv, MT7530_SYS_CTRL, SYS_CTRL_PHY_RST);
++ 
++@@ -3502,6 +3513,16 @@ const struct mt753x_info mt753x_table[] = {
++ 		.phy_write_c45 = mt7531_ind_c45_phy_write,
++ 		.mac_port_get_caps = en7581_mac_port_get_caps,
++ 	},
+++	[ID_EN7523] = {
+++		.id = ID_EN7523,
+++		.pcs_ops = &mt7530_pcs_ops,
+++		.sw_setup = mt7988_setup,
+++		.phy_read_c22 = mt7531_ind_c22_phy_read,
+++		.phy_write_c22 = mt7531_ind_c22_phy_write,
+++		.phy_read_c45 = mt7531_ind_c45_phy_read,
+++		.phy_write_c45 = mt7531_ind_c45_phy_write,
+++		.mac_port_get_caps = en7581_mac_port_get_caps,
+++	},
++ 	[ID_EN7528] = {
++ 		.id = ID_EN7528,
++ 		.pcs_ops = &mt7530_pcs_ops,
++diff --git a/drivers/net/dsa/mt7530.h b/drivers/net/dsa/mt7530.h
++index ca665f87f1..23de51fff8 100644
++--- a/drivers/net/dsa/mt7530.h
+++++ b/drivers/net/dsa/mt7530.h
++@@ -22,6 +22,7 @@ enum mt753x_id {
++ 	ID_EN7581 = 4,
++ 	ID_AN7583 = 5,
++ 	ID_EN7528 = 6,
+++	ID_EN7523 = 7,
++ };
++ 
++ #define	NUM_TRGMII_CTRL			5
++@@ -69,32 +70,37 @@ enum mt753x_id {
++ #define MT753X_MIRROR_REG(id)		((id == ID_MT7531 || \
++ 					  id == ID_MT7988 || \
++ 					  id == ID_EN7581 || \
++-					  id == ID_AN7583) ? \
+++					  id == ID_AN7583 || \
+++					  id == ID_EN7523) ? \
++ 					 MT7531_CFC : MT753X_MFC)
++ 
++ #define MT753X_MIRROR_EN(id)		((id == ID_MT7531 || \
++ 					  id == ID_MT7988 || \
++-					  id == ID_EN7581) ? \
+++					  id == ID_EN7581 || \
+++					  id == ID_EN7523) ? \
++ 					 MT7531_MIRROR_EN : MT7530_MIRROR_EN)
++ 
++ #define MT753X_MIRROR_PORT_MASK(id)	((id == ID_MT7531 || \
++ 					  id == ID_MT7988 || \
++ 					  id == ID_EN7581 || \
++-					  id == ID_AN7583) ? \
+++					  id == ID_AN7583 || \
+++					  id == ID_EN7523) ? \
++ 					 MT7531_MIRROR_PORT_MASK : \
++ 					 MT7530_MIRROR_PORT_MASK)
++ 
++ #define MT753X_MIRROR_PORT_GET(id, val)	((id == ID_MT7531 || \
++ 					  id == ID_MT7988 || \
++ 					  id == ID_EN7581 || \
++-					  id == ID_AN7583) ? \
+++					  id == ID_AN7583 || \
+++					  id == ID_EN7523) ? \
++ 					 MT7531_MIRROR_PORT_GET(val) : \
++ 					 MT7530_MIRROR_PORT_GET(val))
++ 
++ #define MT753X_MIRROR_PORT_SET(id, val)	((id == ID_MT7531 || \
++ 					  id == ID_MT7988 || \
++ 					  id == ID_EN7581 || \
++-					  id == ID_AN7583) ? \
+++					  id == ID_AN7583 || \
+++					  id == ID_EN7523) ? \
++ 					 MT7531_MIRROR_PORT_SET(val) : \
++ 					 MT7530_MIRROR_PORT_SET(val))
++ 
++@@ -348,6 +354,8 @@ enum mt7530_vlan_port_acc_frm {
++ 
++ /* Register for port MAC control register */
++ #define MT753X_PMCR_P(x)		(0x3000 + ((x) * 0x100))
+++#define  MT7530_TXCRC_EN		BIT(26)
+++#define  MT7530_RXCRC_EN		BIT(25)
++ #define  PMCR_IFG_XMIT_MASK		GENMASK(19, 18)
++ #define  PMCR_IFG_XMIT(x)		FIELD_PREP(PMCR_IFG_XMIT_MASK, x)
++ #define  PMCR_EXT_PHY			BIT(17)
++@@ -418,6 +426,22 @@ enum mt7530_vlan_port_acc_frm {
++ #define MT7531_DBG_CNT(x)		(0x3018 + (x) * 0x100)
++ #define  MT7531_DIS_CLR			BIT(31)
++ 
+++#define MT7530_DBGGCR			0x30ec
+++#define  TXFC_LPICHK			BIT(5)
+++#define  LPDET_RDYFIX			BIT(4)
+++#define  PSON_RDYFIX			BIT(3)
+++#define  PSOFF_RDYFIX			BIT(2)
+++#define  CPORT_RXG_BUSY			BIT(1)
+++#define  TX_LKOFF_ENDCHK		BIT(0)
+++
+++#define MT7530_CKGCR			0x30f0
+++#define  LPI_TXIDLE_THD_MASK		GENMASK(15, 8)
+++#define  LPI_TXIDLE_THD(x)		FIELD_PREP(LPI_TXIDLE_THD_MASK, x)
+++#define  CKG_TXIDLE			BIT(5)
+++#define  CKG_RXLPI			BIT(4)
+++#define  CKG_LNKDN_PORT			BIT(1)
+++#define  CKG_LNKDN_GLB			BIT(0)
+++
++ #define MT7530_GMACCR			0x30e0
++ #define  MAX_RX_JUMBO(x)		((x) << 2)
++ #define  MAX_RX_JUMBO_MASK		GENMASK(5, 2)
+diff --git a/target/linux/airoha/patches-6.18/930-02-net-dsa-mt7530-Enable-LED-controller-for-EN7523.patch b/target/linux/airoha/patches-6.18/930-02-net-dsa-mt7530-Enable-LED-controller-for-EN7523.patch
+new file mode 100644
+index 0000000..5a11a24
+--- /dev/null
++++ b/target/linux/airoha/patches-6.18/930-02-net-dsa-mt7530-Enable-LED-controller-for-EN7523.patch
+@@ -0,0 +1,84 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: EN7523 port <noreply@localhost>
++Date: Mon, 1 Sep 2026 12:00:00 +0000
++Subject: [PATCH] net: dsa: mt7530: Configure PHY LED mode for EN7523
++
++Configure MediaTek GPHY LED registers (MMD VEND2 0x24-0x27) after
++PHY reset on EN7523. The PHY reset clears the bootloader LED config.
++LED0: on when link up, LED0 blink: TX/RX activity at all speeds.
++Use indirect switch register access (mt7531_ind_c45_phy_write) since
++EN7523 PHYs are accessed through the switch, not external MDIO.
++Also restore SCU GPIO_2ND_I2C_MODE after switch reset as safety net.
++
++Signed-off-by: EN7523 port <noreply@localhost>
++
++--- a/drivers/net/dsa/mt7530.c
+++++ b/drivers/net/dsa/mt7530.c
++@@ -3232,6 +3232,22 @@
++ 	reset_control_deassert(priv->rstc);
++ 	usleep_range(20, 50);
++ 
+++	/* Restore SCU GPIO_2ND_I2C_MODE (0x0210) after switch reset.
+++	 * The bootloader sets this to 0x2a8 for PHY LED mode on LAN LED pins.
+++	 * The switch reset doesn't actually clear it, but restore as safety net.
+++	 */
+++	if (priv->id == ID_EN7523) {
+++		struct regmap *scu = syscon_regmap_lookup_by_compatible("airoha,en7523-scu");
+++		if (!IS_ERR(scu)) {
+++			u32 val;
+++			regmap_read(scu, 0x0210, &val);
+++			if (val != 0x2a8) {
+++				regmap_write(scu, 0x0210, 0x2a8);
+++				dev_info(priv->dev, "EN7523: SCU 0x0210 restored 0x%x->0x2a8\n", val);
+++			}
+++		}
+++	}
+++
++ 	/* AN7583 require additional tweak to CONN_CFG */
++ 	if (priv->id == ID_AN7583)
++ 		mt7530_rmw(priv, AN7583_GEPHY_CONN_CFG,
++@@ -3255,6 +3271,44 @@
++ 	/* Reset the switch PHYs */
++ 	mt7530_write(priv, MT7530_SYS_CTRL, SYS_CTRL_PHY_RST);
++ 
+++	/* Configure PHY LED mode for EN7523 internal PHYs.
+++	 * The PHY reset clears the LED configuration. The PHYs (MDIO 9-12)
+++	 * use MediaTek GPHY LED registers in MMD VEND2:
+++	 *   0x24 = LED0_ON_CTRL, 0x25 = LED0_BLINK_CTRL
+++	 *   0x26 = LED1_ON_CTRL, 0x27 = LED1_BLINK_CTRL
+++	 * LED0: on when link is up (any speed), active-low polarity
+++	 * LED0 blink: TX/RX activity at all speeds
+++	 * Bit 14 = polarity, Bit 15 = enable
+++	 * Use mt7531_ind_c45_phy_write (indirect switch register access)
+++	 * because the EN7523 PHYs are accessed through the switch, not the
+++	 * external MDIO bus.
+++	 */
+++	if (priv->id == ID_EN7523) {
+++		int i;
+++		u16 led0_on = BIT(0) | BIT(1) | BIT(2) | BIT(14) | BIT(15);
+++		u16 led0_blink = BIT(0) | BIT(1) | BIT(2) | BIT(3) | BIT(4) | BIT(5);
+++		u16 led1_on = BIT(14) | BIT(15);
+++		u16 led1_blink = 0;
+++
+++		for (i = 9; i <= 12; i++) {
+++			mt7531_ind_c45_phy_write(priv, i, MDIO_MMD_VEND2, 0x24, led0_on);
+++			mt7531_ind_c45_phy_write(priv, i, MDIO_MMD_VEND2, 0x25, led0_blink);
+++			mt7531_ind_c45_phy_write(priv, i, MDIO_MMD_VEND2, 0x26, led1_on);
+++			mt7531_ind_c45_phy_write(priv, i, MDIO_MMD_VEND2, 0x27, led1_blink);
+++		}
+++		/* Debug: read back LED registers for PHY 9 */
+++		{
+++			int r0, r1, r2, r3;
+++			r0 = mt7531_ind_c45_phy_read(priv, 9, MDIO_MMD_VEND2, 0x24);
+++			r1 = mt7531_ind_c45_phy_read(priv, 9, MDIO_MMD_VEND2, 0x25);
+++			r2 = mt7531_ind_c45_phy_read(priv, 9, MDIO_MMD_VEND2, 0x26);
+++			r3 = mt7531_ind_c45_phy_read(priv, 9, MDIO_MMD_VEND2, 0x27);
+++			dev_info(priv->dev, "EN7523: PHY9 LED readback: 0x24=0x%x 0x25=0x%x 0x26=0x%x 0x27=0x%x\n",
+++				 r0, r1, r2, r3);
+++		}
+++		dev_info(priv->dev, "EN7523: PHY LED mode configured\n");
+++	}
+++
++ 	return mt7531_setup_common(ds);
++ }
++ 
+diff --git a/target/linux/airoha/patches-6.18/930-03-i2c-mt7621-add-EN7523-compatible.patch b/target/linux/airoha/patches-6.18/930-03-i2c-mt7621-add-EN7523-compatible.patch
+new file mode 100644
+index 0000000..7fac76a
+--- /dev/null
++++ b/target/linux/airoha/patches-6.18/930-03-i2c-mt7621-add-EN7523-compatible.patch
+@@ -0,0 +1,21 @@
++Subject: [PATCH] i2c: mt7621: add compatible for Airoha EN7523 SoC
++
++The Airoha/EcoNet EN7523 SIF I2C controller shares the same register
++layout and lack of SCL stretch as Airoha AN7581 (i2c_an7581_data).
++Add the "airoha,en7523-i2c" OF match entry.
++
++Based on prior EN7523 I2C enablement by Matheus Sampaio Queiroga
++<srherobrine20@gmail.com> (Sirherobrine23/airoha_kernel e42eada9caac).
++
++Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
++---
++--- a/drivers/i2c/busses/i2c-mt7621.c	2026-12-20 12:59:15.511077292 +0700
+++++ b/drivers/i2c/busses/i2c-mt7621.c	2026-12-20 12:59:15.511144035 +0700
++@@ -293,6 +293,7 @@
++ 
++ static const struct of_device_id i2c_mtk_dt_ids[] = {
++ 	{ .compatible = "mediatek,mt7621-i2c", .data = &i2c_mt7621_data },
+++	{ .compatible = "airoha,en7523-i2c", .data = &i2c_an7581_data },
++ 	{ .compatible = "airoha,an7581-i2c", .data = &i2c_an7581_data },
++ 	{ .compatible = "airoha,an7589-i2c", .data = &i2c_an7589_data },
++ 	{ /* sentinel */ }
+diff --git a/target/linux/airoha/patches-6.18/930-04-net-airoha-allocate-GDM-ports-before-QDMA-hw-init.patch b/target/linux/airoha/patches-6.18/930-04-net-airoha-allocate-GDM-ports-before-QDMA-hw-init.patch
+new file mode 100644
+index 0000000..bc1e1e3
+--- /dev/null
++++ b/target/linux/airoha/patches-6.18/930-04-net-airoha-allocate-GDM-ports-before-QDMA-hw-init.patch
+@@ -0,0 +1,69 @@
++From: Benjamin Larsson <banan@ludd.ltu.se>
++Subject: [PATCH] net: airoha: allocate GDM ports before QDMA hardware init
++
++Allocate GDM ports before bringing up the QDMA hardware so that an
++-EPROBE_DEFER from a late NVMEM MAC provider unwinds cleanly before any
++RX DMA ring or page pool is started.
++
++Origin: Sirherobrine23/airoha_kernel, rebased onto upstream OpenWrt
++airoha_gdm_dev (Linux 6.18.68).
++
++Signed-off-by: Benjamin Larsson <banan@ludd.ltu.se>
++Signed-off-by: Matheus Sampaio Queiroga <srherobrine20@gmail.com>
++Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
++---
++--- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 12:56:38.363305542 +0700
+++++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 13:00:28.107514283 +0700
++@@ -4172,17 +4172,9 @@
++ 	strscpy(eth->napi_dev->name, "qdma_eth", sizeof(eth->napi_dev->name));
++ 	platform_set_drvdata(pdev, eth);
++ 
++-	err = airoha_hw_init(pdev, eth);
++-	if (err)
++-		goto error_netdev_free;
++-
++-	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++) {
++-		airoha_qdma_start_napi(&eth->qdma[i]);
++-		airoha_qdma_set(&eth->qdma[i], REG_QDMA_GLOBAL_CFG,
++-				GLOBAL_CFG_TX_DMA_EN_MASK |
++-				GLOBAL_CFG_RX_DMA_EN_MASK);
++-	}
++-
+++	/* Allocate GDM ports before QDMA hardware init so nvmem MAC
+++	 * -EPROBE_DEFER unwinds cleanly before any RX DMA ring is armed.
+++	 */
++ 	for_each_child_of_node(pdev->dev.of_node, np) {
++ 		if (!of_device_is_compatible(np, "airoha,eth-mac"))
++ 			continue;
++@@ -4193,10 +4185,21 @@
++ 		err = airoha_alloc_gdm_port(eth, np);
++ 		if (err) {
++ 			of_node_put(np);
++-			goto error_napi_stop;
+++			goto error_ports_free;
++ 		}
++ 	}
++ 
+++	err = airoha_hw_init(pdev, eth);
+++	if (err)
+++		goto error_ports_free;
+++
+++	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++) {
+++		airoha_qdma_start_napi(&eth->qdma[i]);
+++		airoha_qdma_set(&eth->qdma[i], REG_QDMA_GLOBAL_CFG,
+++				GLOBAL_CFG_TX_DMA_EN_MASK |
+++				GLOBAL_CFG_RX_DMA_EN_MASK);
+++	}
+++
++ 	err = airoha_register_gdm_devices(eth);
++ 	if (err)
++ 		goto error_napi_stop;
++@@ -4208,7 +4211,7 @@
++ 		airoha_qdma_stop_napi(&eth->qdma[i]);
++ 		airoha_qdma_tx_cleanup(&eth->qdma[i]);
++ 	}
++-
+++error_ports_free:
++ 	for (i = 0; i < ARRAY_SIZE(eth->ports); i++) {
++ 		struct airoha_gdm_port *port = eth->ports[i];
++ 		int j;
+diff --git a/target/linux/airoha/patches-6.18/930-05-net-airoha-Add-EN7523-SoC-support.patch b/target/linux/airoha/patches-6.18/930-05-net-airoha-Add-EN7523-SoC-support.patch
+new file mode 100644
+index 0000000..22383e2
+--- /dev/null
++++ b/target/linux/airoha/patches-6.18/930-05-net-airoha-Add-EN7523-SoC-support.patch
+@@ -0,0 +1,3008 @@
++From: Matheus Sampaio Queiroga <srherobrine20@gmail.com>
++Subject: [PATCH] net: airoha: add EN7523 SoC support to airoha_eth
++
++Add Airoha/EcoNet EN7523 Frame Engine, QDMA0/QDMA1, GDMP, and PPE
++support to airoha_eth (airoha,en7523-eth).
++
++Origin: Sirherobrine23/airoha_kernel (Benjamin Larsson & Matheus Sampaio
++Queiroga), rebased cleanly onto upstream OpenWrt airoha_gdm_dev
++(Linux 6.18.68), preserving upstream RX_DSCP_NUM and AIROHA_RX_HEADROOM.
++
++Signed-off-by: Matheus Sampaio Queiroga <srherobrine20@gmail.com>
++Signed-off-by: Benjamin Larsson <banan@ludd.ltu.se>
++Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
++---
++--- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 14:03:42.622525610 +0700
+++++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 14:03:42.626941833 +0700
++@@ -191,8 +191,10 @@
++ 			      FIELD_PREP(GDM_LONG_LEN_MASK, AIROHA_MAX_RX_SIZE));
++ 	}
++ 
++-	airoha_fe_rmw(eth, REG_CDM_VLAN_CTRL(1), CDM_VLAN_MASK,
++-		      FIELD_PREP(CDM_VLAN_MASK, 0x8100));
+++	airoha_fe_rmw(eth, REG_CDM_VLAN_CTRL(1),
+++		      CDM_VLAN_MASK | STAG_EN,
+++		      FIELD_PREP(CDM_VLAN_MASK, 0x8100) |
+++		      STAG_EN);
++ 
++ 	airoha_fe_set(eth, REG_FE_CPORT_CFG, FE_CPORT_PAD);
++ }
++@@ -264,7 +266,8 @@
++ static u32 airoha_fe_get_pse_queue_rsv_pages(struct airoha_eth *eth,
++ 					     u32 port, u32 queue)
++ {
++-	airoha_fe_rmw(eth, REG_FE_PSE_QUEUE_CFG_WR,
+++	// if (!airoha_is(eth, en7523))
+++		airoha_fe_rmw(eth, REG_FE_PSE_QUEUE_CFG_WR,
++ 		      PSE_CFG_PORT_ID_MASK | PSE_CFG_QUEUE_ID_MASK,
++ 		      FIELD_PREP(PSE_CFG_PORT_ID_MASK, port) |
++ 		      FIELD_PREP(PSE_CFG_QUEUE_ID_MASK, queue));
++@@ -278,7 +281,8 @@
++ {
++ 	airoha_fe_rmw(eth, REG_FE_PSE_QUEUE_CFG_VAL, PSE_CFG_OQ_RSV_MASK,
++ 		      FIELD_PREP(PSE_CFG_OQ_RSV_MASK, val));
++-	airoha_fe_rmw(eth, REG_FE_PSE_QUEUE_CFG_WR,
+++	// if (!airoha_is(eth, en7523))
+++		airoha_fe_rmw(eth, REG_FE_PSE_QUEUE_CFG_WR,
++ 		      PSE_CFG_PORT_ID_MASK | PSE_CFG_QUEUE_ID_MASK |
++ 		      PSE_CFG_WR_EN_MASK | PSE_CFG_OQRSV_SEL_MASK,
++ 		      FIELD_PREP(PSE_CFG_PORT_ID_MASK, port) |
++@@ -305,6 +309,12 @@
++ 	airoha_fe_rmw(eth, REG_FE_PSE_BUF_SET, PSE_ALLRSV_MASK,
++ 		      FIELD_PREP(PSE_ALLRSV_MASK, all_rsv));
++ 
+++	if (airoha_is(eth, en7523)) {
+++		airoha_fe_wr(eth, REG_FE_PSE_BUF_SET, 0x2b4);
+++		airoha_fe_wr(eth, REG_PSE_SHARE_USED_THD, 0x1e001f4);
+++		return 0;
+++	}
+++
++ 	/* modify hthd */
++ 	fq_limit = airoha_fe_get(eth, PSE_FQ_CFG, PSE_FQ_LIMIT_MASK);
++ 	tmp = fq_limit - all_rsv - 0x20;
++@@ -448,49 +458,50 @@
++ 	return 0;
++ }
++ 
+++/* set rx queue for lan->wifi traffic to Q1 */
++ static void airoha_fe_crsn_qsel_init(struct airoha_eth *eth)
++ {
++ 	/* CDM1_CRSN_QSEL */
++ 	airoha_fe_rmw(eth, REG_CDM_CRSN_QSEL(1, CRSN_22 >> 2),
++-		      CDM_CRSN_QSEL_REASON_MASK(CRSN_22),
++-		      FIELD_PREP(CDM_CRSN_QSEL_REASON_MASK(CRSN_22),
+++		      CDM_CRSN_QSEL_REASON_MASK_TARGET(eth, CRSN_22),
+++		      CDM_CRSN_QSEL_REASON_MASK_FIELD_PREP(eth, CRSN_22,
++ 				 CDM_CRSN_QSEL_Q1));
++ 	airoha_fe_rmw(eth, REG_CDM_CRSN_QSEL(1, CRSN_08 >> 2),
++-		      CDM_CRSN_QSEL_REASON_MASK(CRSN_08),
++-		      FIELD_PREP(CDM_CRSN_QSEL_REASON_MASK(CRSN_08),
+++		      CDM_CRSN_QSEL_REASON_MASK_TARGET(eth, CRSN_08),
+++		      CDM_CRSN_QSEL_REASON_MASK_FIELD_PREP(eth, CRSN_08,
++ 				 CDM_CRSN_QSEL_Q1));
++ 	airoha_fe_rmw(eth, REG_CDM_CRSN_QSEL(1, CRSN_21 >> 2),
++-		      CDM_CRSN_QSEL_REASON_MASK(CRSN_21),
++-		      FIELD_PREP(CDM_CRSN_QSEL_REASON_MASK(CRSN_21),
+++		      CDM_CRSN_QSEL_REASON_MASK_TARGET(eth, CRSN_21),
+++		      CDM_CRSN_QSEL_REASON_MASK_FIELD_PREP(eth, CRSN_21,
++ 				 CDM_CRSN_QSEL_Q1));
++ 	airoha_fe_rmw(eth, REG_CDM_CRSN_QSEL(1, CRSN_24 >> 2),
++-		      CDM_CRSN_QSEL_REASON_MASK(CRSN_24),
++-		      FIELD_PREP(CDM_CRSN_QSEL_REASON_MASK(CRSN_24),
+++		      CDM_CRSN_QSEL_REASON_MASK_TARGET(eth, CRSN_24),
+++		      CDM_CRSN_QSEL_REASON_MASK_FIELD_PREP(eth, CRSN_24,
++ 				 CDM_CRSN_QSEL_Q6));
++ 	airoha_fe_rmw(eth, REG_CDM_CRSN_QSEL(1, CRSN_25 >> 2),
++-		      CDM_CRSN_QSEL_REASON_MASK(CRSN_25),
++-		      FIELD_PREP(CDM_CRSN_QSEL_REASON_MASK(CRSN_25),
+++		      CDM_CRSN_QSEL_REASON_MASK_TARGET(eth, CRSN_25),
+++		      CDM_CRSN_QSEL_REASON_MASK_FIELD_PREP(eth, CRSN_25,
++ 				 CDM_CRSN_QSEL_Q1));
++ 	/* CDM2_CRSN_QSEL */
++ 	airoha_fe_rmw(eth, REG_CDM_CRSN_QSEL(2, CRSN_08 >> 2),
++-		      CDM_CRSN_QSEL_REASON_MASK(CRSN_08),
++-		      FIELD_PREP(CDM_CRSN_QSEL_REASON_MASK(CRSN_08),
+++		      CDM_CRSN_QSEL_REASON_MASK_TARGET(eth, CRSN_08),
+++		      CDM_CRSN_QSEL_REASON_MASK_FIELD_PREP(eth, CRSN_08,
++ 				 CDM_CRSN_QSEL_Q1));
++ 	airoha_fe_rmw(eth, REG_CDM_CRSN_QSEL(2, CRSN_21 >> 2),
++-		      CDM_CRSN_QSEL_REASON_MASK(CRSN_21),
++-		      FIELD_PREP(CDM_CRSN_QSEL_REASON_MASK(CRSN_21),
+++		      CDM_CRSN_QSEL_REASON_MASK_TARGET(eth, CRSN_21),
+++		      CDM_CRSN_QSEL_REASON_MASK_FIELD_PREP(eth, CRSN_21,
++ 				 CDM_CRSN_QSEL_Q1));
++ 	airoha_fe_rmw(eth, REG_CDM_CRSN_QSEL(2, CRSN_22 >> 2),
++-		      CDM_CRSN_QSEL_REASON_MASK(CRSN_22),
++-		      FIELD_PREP(CDM_CRSN_QSEL_REASON_MASK(CRSN_22),
+++		      CDM_CRSN_QSEL_REASON_MASK_TARGET(eth, CRSN_22),
+++		      CDM_CRSN_QSEL_REASON_MASK_FIELD_PREP(eth, CRSN_22,
++ 				 CDM_CRSN_QSEL_Q1));
++ 	airoha_fe_rmw(eth, REG_CDM_CRSN_QSEL(2, CRSN_24 >> 2),
++-		      CDM_CRSN_QSEL_REASON_MASK(CRSN_24),
++-		      FIELD_PREP(CDM_CRSN_QSEL_REASON_MASK(CRSN_24),
+++		      CDM_CRSN_QSEL_REASON_MASK_TARGET(eth, CRSN_24),
+++		      CDM_CRSN_QSEL_REASON_MASK_FIELD_PREP(eth, CRSN_24,
++ 				 CDM_CRSN_QSEL_Q6));
++ 	airoha_fe_rmw(eth, REG_CDM_CRSN_QSEL(2, CRSN_25 >> 2),
++-		      CDM_CRSN_QSEL_REASON_MASK(CRSN_25),
++-		      FIELD_PREP(CDM_CRSN_QSEL_REASON_MASK(CRSN_25),
+++		      CDM_CRSN_QSEL_REASON_MASK_TARGET(eth, CRSN_25),
+++		      CDM_CRSN_QSEL_REASON_MASK_FIELD_PREP(eth, CRSN_25,
++ 				 CDM_CRSN_QSEL_Q1));
++ }
++ 
++@@ -511,29 +522,62 @@
++ 				 AIROHA_RXQ_LRO_MAX_AGE_TIME) |
++ 		      FIELD_PREP(CDM_LRO_AGG_TIME_MASK,
++ 				 AIROHA_RXQ_LRO_MAX_AGG_TIME));
++-	airoha_fe_rmw(eth, REG_CDM_LRO_RXQ(id, lro_queue_index),
++-		      LRO_RXQ_MASK(lro_queue_index),
++-		      __field_prep(LRO_RXQ_MASK(lro_queue_index), qid));
++-	airoha_fe_set(eth, REG_CDM_LRO_EN(id), BIT(lro_queue_index));
+++
+++	switch (eth->soc->version) {
+++	case en7523: /* en7523 stores the map in LRO_EN itself: enable (24-27) and qid (0-15) */
+++		airoha_fe_rmw(eth, REG_CDM_LRO_EN(id),
+++			      EN7523_LRO_EN_MASK(lro_queue_index) |
+++			        EN7523_LRO_RXQ_MASK(lro_queue_index),
+++			      EN7523_LRO_EN_MASK(lro_queue_index) |
+++			        __field_prep(EN7523_LRO_RXQ_MASK(lro_queue_index), qid));
+++		break;
+++	case en7581:
+++	case an7583:
+++		airoha_fe_rmw(eth, REG_CDM_LRO_RXQ(id, lro_queue_index),
+++			      LRO_RXQ_MASK(lro_queue_index),
+++			      __field_prep(LRO_RXQ_MASK(lro_queue_index), qid));
+++		airoha_fe_set(eth, REG_CDM_LRO_EN(id), BIT(lro_queue_index));
+++		break;
+++	}
++ }
++ 
++ static void airoha_fe_lro_disable(struct airoha_eth *eth, int qdma_id)
++ {
++ 	int i, id = qdma_id + 1;
++ 
++-	airoha_fe_clear(eth, REG_CDM_LRO_EN(id), LRO_RXQ_EN_MASK);
+++	switch (eth->soc->version) {
+++	case en7523:
+++		airoha_fe_clear(eth, REG_CDM_LRO_EN(id),
+++			EN7523_LRO_RXQ_EN_MASK | EN7523_LRO_ALL_RXQ_MASK);
+++		break;
+++	case en7581:
+++	case an7583:
+++		airoha_fe_clear(eth, REG_CDM_LRO_EN(id), LRO_RXQ_EN_MASK);
+++		for (i = 0; i < AIROHA_MAX_NUM_LRO_QUEUES; i++)
+++			airoha_fe_clear(eth, REG_CDM_LRO_RXQ(id, i), LRO_RXQ_MASK(i));
+++		break;
+++	}
+++
++ 	airoha_fe_clear(eth, REG_CDM_LRO_LIMIT(id),
++ 			CDM_LRO_AGG_NUM_MASK | CDM_LRO_AGG_SIZE_MASK);
++ 	airoha_fe_clear(eth, REG_CDM_LRO_AGE_TIME(id),
++ 			CDM_LRO_AGE_TIME_MASK | CDM_LRO_AGG_TIME_MASK);
++-	for (i = 0; i < AIROHA_MAX_NUM_LRO_QUEUES; i++)
++-		airoha_fe_clear(eth, REG_CDM_LRO_RXQ(id, i), LRO_RXQ_MASK(i));
++ }
++ 
++ static bool airoha_fe_lro_is_enabled(struct airoha_eth *eth, int qdma_id)
++ {
++-	return airoha_fe_get(eth, REG_CDM_LRO_EN(qdma_id + 1),
++-			     LRO_RXQ_EN_MASK);
+++
+++	switch (eth->soc->version) {
+++	case en7523:
+++		return airoha_fe_get(eth, REG_CDM_LRO_EN(qdma_id + 1),
+++				     EN7523_LRO_RXQ_EN_MASK);
+++	case en7581:
+++	case an7583:
+++		return airoha_fe_get(eth, REG_CDM_LRO_EN(qdma_id + 1),
+++				     LRO_RXQ_EN_MASK);
+++	default:
+++		return false;
+++	}
++ }
++ 
++ static void airoha_dev_lro_enable(struct airoha_gdm_dev *dev)
++@@ -546,7 +590,7 @@
++ 	if (airoha_fe_lro_is_enabled(eth, qdma_id))
++ 		return;
++ 
++-	for (i = 0; i < ARRAY_SIZE(qdma->q_rx); i++) {
+++	for (i = 0; i < qdma->eth->soc->rx_ring; i++) {
++ 		struct airoha_queue *q = &qdma->q_rx[i];
++ 		u32 size;
++ 
++@@ -591,12 +635,17 @@
++ 	/* enable FE copy engine for KA/DPI */
++ 	airoha_fe_wr(eth, REG_FE_PCE_CFG, PCE_DPI_EN_MASK | PCE_KA_EN_MASK);
++ 	/* set vip queue selection to ring 1 */
++-	airoha_fe_rmw(eth, REG_CDM_FWD_CFG(1), CDM_VIP_QSEL_MASK,
++-		      FIELD_PREP(CDM_VIP_QSEL_MASK, 0x4));
++-	airoha_fe_rmw(eth, REG_CDM_FWD_CFG(2), CDM_VIP_QSEL_MASK,
++-		      FIELD_PREP(CDM_VIP_QSEL_MASK, 0x4));
+++	airoha_fe_rmw(eth, REG_CDM_FWD_CFG(1),
+++		      airoha_is(eth, en7523) ? EN7523_CDM_VIP_QSEL_MASK : CDM_VIP_QSEL_MASK,
+++		      airoha_is(eth, en7523) ? FIELD_PREP(EN7523_CDM_VIP_QSEL_MASK, 0x4) :
+++		                               FIELD_PREP(CDM_VIP_QSEL_MASK, 0x4));
+++	airoha_fe_rmw(eth, REG_CDM_FWD_CFG(2),
+++		      airoha_is(eth, en7523) ? EN7523_CDM_VIP_QSEL_MASK : CDM_VIP_QSEL_MASK,
+++		      airoha_is(eth, en7523) ? FIELD_PREP(EN7523_CDM_VIP_QSEL_MASK, 0x4) :
+++		                               FIELD_PREP(CDM_VIP_QSEL_MASK, 0x4));
++ 	/* set GDM4 source interface offset to 8 */
++-	airoha_fe_rmw(eth, REG_GDM_SRC_PORT_SET(4),
+++	if (!airoha_is(eth, en7523))
+++		airoha_fe_rmw(eth, REG_GDM_SRC_PORT_SET(4),
++ 		      GDM_SPORT_OFF2_MASK |
++ 		      GDM_SPORT_OFF1_MASK |
++ 		      GDM_SPORT_OFF0_MASK,
++@@ -607,8 +656,14 @@
++ 	/* set PSE Page as 128B */
++ 	airoha_fe_rmw(eth, REG_FE_DMA_GLO_CFG,
++ 		      FE_DMA_GLO_L2_SPACE_MASK | FE_DMA_GLO_PG_SZ_MASK,
++-		      FIELD_PREP(FE_DMA_GLO_L2_SPACE_MASK, 2) |
+++		      FIELD_PREP(FE_DMA_GLO_L2_SPACE_MASK, airoha_is(eth, en7523) ? 3 : 2) |
++ 		      FE_DMA_GLO_PG_SZ_MASK);
+++
+++	/* map GDMP sram to fe */
+++	airoha_wr(eth->gdmp_regs, 0x74, 3);
+++	/* set PSE buffer to 0x500 = 0x400(pse itself) + 0x100(GDMP buffer) */
+++	airoha_fe_wr(eth, PSE_FQ_CFG, 0x500);
+++
++ 	airoha_fe_wr(eth, REG_FE_RST_GLO_CFG,
++ 		     FE_RST_CORE_MASK | FE_RST_GDM3_MBI_ARB_MASK |
++ 		     FE_RST_GDM4_MBI_ARB_MASK);
++@@ -628,20 +683,28 @@
++ 	airoha_fe_set(eth, REG_GDM_MISC_CFG,
++ 		      GDM2_RDM_ACK_WAIT_PREF_MASK |
++ 		      GDM2_CHN_VLD_MODE_MASK);
++-	airoha_fe_rmw(eth, REG_CDM_FWD_CFG(2), CDM_OAM_QSEL_MASK,
++-		      FIELD_PREP(CDM_OAM_QSEL_MASK, 15));
+++	airoha_fe_rmw(eth, REG_CDM_FWD_CFG(2),
+++		      airoha_is(eth, en7523) ? EN7523_CDM_OAM_QSEL_MASK : CDM_OAM_QSEL_MASK,
+++		      airoha_is(eth, en7523) ? FIELD_PREP(EN7523_CDM_OAM_QSEL_MASK, 15) :
+++		                               FIELD_PREP(CDM_OAM_QSEL_MASK, 15));
+++
+++	if (airoha_is(eth, en7523))
+++		airoha_fe_rmw(eth, REG_QDMA_FC_WIFI_SP, WIFI_OFFLOAD_FC_EN_MASK,
+++			FIELD_PREP(WIFI_OFFLOAD_FC_EN_MASK, 1));
++ 
++ 	/* init fragment and assemble Force Port */
++-	/* NPU Core-3, NPU Bridge Channel-3 */
++-	airoha_fe_rmw(eth, REG_IP_FRAG_FP,
+++	if (airoha_is(eth, en7581, an7583)) {
+++		/* NPU Core-3, NPU Bridge Channel-3 */
+++		airoha_fe_rmw(eth, REG_IP_FRAG_FP,
++ 		      IP_FRAGMENT_PORT_MASK | IP_FRAGMENT_NBQ_MASK,
++ 		      FIELD_PREP(IP_FRAGMENT_PORT_MASK, 6) |
++ 		      FIELD_PREP(IP_FRAGMENT_NBQ_MASK, 3));
++-	/* QDMA LAN, RX Ring-22 */
++-	airoha_fe_rmw(eth, REG_IP_FRAG_FP,
+++		/* QDMA LAN, RX Ring-22 */
+++		airoha_fe_rmw(eth, REG_IP_FRAG_FP,
++ 		      IP_ASSEMBLE_PORT_MASK | IP_ASSEMBLE_NBQ_MASK,
++ 		      FIELD_PREP(IP_ASSEMBLE_PORT_MASK, 0) |
++ 		      FIELD_PREP(IP_ASSEMBLE_NBQ_MASK, 22));
+++	}
++ 
++ 	airoha_fe_set(eth, REG_GDM_FWD_CFG(AIROHA_GDM3_IDX),
++ 		      GDM_PAD_EN_MASK | GDM_STRIP_CRC_MASK);
++@@ -659,7 +722,13 @@
++ 	airoha_fe_crsn_qsel_init(eth);
++ 
++ 	airoha_fe_clear(eth, REG_FE_CPORT_CFG, FE_CPORT_QUEUE_XFC_MASK);
++-	airoha_fe_set(eth, REG_FE_CPORT_CFG, FE_CPORT_PORT_XFC_MASK);
+++	if (!airoha_is(eth, en7523))
+++		airoha_fe_set(eth, REG_FE_CPORT_CFG, FE_CPORT_PORT_XFC_MASK);
+++	else {
+++		airoha_fe_set(eth, REG_FE_CPORT_CFG, FE_CPORT_PORT_XFC_MASK | FE_CPORT_DIS_FE2GSW_CRC);
+++		airoha_fe_rmw(eth, REG_FE_CPORT_CFG, FE_CPORT_FE2SW_IPG,
+++			      FIELD_PREP(FE_CPORT_FE2SW_IPG, 2));
+++	}
++ 
++ 	/* default aging mode for mbi unlock issue */
++ 	airoha_fe_rmw(eth, REG_GDM_CHN_RLS(2),
++@@ -670,9 +739,21 @@
++ 	/* disable IFC by default */
++ 	airoha_fe_clear(eth, REG_FE_CSR_IFC_CFG, FE_IFC_EN_MASK);
++ 
+++	/* enable sp_tag generation */
+++	if (airoha_is(eth, en7523))
+++		airoha_fe_set(eth, GDM1_BASE_STAG_EN, CPORT_TX_STAG_EN | CPORT_RX_STAG_EN | GDM1_RX_LAN_SPORT);
+++
++ 	/* enable 1:N vlan action, init vlan table */
++ 	airoha_fe_set(eth, REG_MC_VLAN_EN, MC_VLAN_EN_MASK);
++ 
+++	/* enable Frame Engine interrupts */
+++	if (airoha_is(eth, en7523))
+++		airoha_fe_set(eth, REG_FE_INT_ENABLE,
+++		      GDM2_RX_INTR3_MASK | GDM2_RX_INTR2_MASK |
+++		      GDM2_RX_INTR1_MASK | GDM2_RX_INTR0_MASK |
+++		      GDM2_TX_INTR2_MASK | GDM2_TX_INTR1_MASK |
+++		      GDM2_TX_INTR0_MASK | PSE_FQ_EMPTY_MASK);
+++
++ 	return airoha_fe_mc_vlan_clear(eth);
++ }
++ 
++@@ -698,13 +779,14 @@
++ 		q->queued++;
++ 		nframes++;
++ 
++-		offset += AIROHA_RX_HEADROOM;
++ 		e->buf = page_address(page) + offset;
++ 		e->dma_addr = page_pool_get_dma_addr(page) + offset;
++-		e->dma_len = SKB_WITH_OVERHEAD(AIROHA_RX_LEN(q->buf_size));
+++		e->dma_len = SKB_WITH_OVERHEAD(q->buf_size);
++ 
++ 		WRITE_ONCE(desc->tcp_ts_reply, 0);
++-		val = FIELD_PREP(QDMA_DESC_LEN_MASK, e->dma_len);
+++		val = airoha_is(qdma->eth, en7523) ?
+++			FIELD_PREP(EN7523_QDMA_DESC_LEN_MASK, e->dma_len) :
+++			FIELD_PREP(QDMA_DESC_LEN_MASK, e->dma_len);
++ 		WRITE_ONCE(desc->ctrl, cpu_to_le32(val));
++ 		WRITE_ONCE(desc->addr, cpu_to_le32(e->dma_addr));
++ 		val = FIELD_PREP(QDMA_DESC_NEXT_ID_MASK, q->head);
++@@ -766,8 +848,17 @@
++ 	if (likely(agg_count <= 1)) /* not LRO */
++ 		return 0;
++ 
++-	ipv4 = FIELD_GET(QDMA_ETH_RXMSG_IP4_MASK, msg1);
++-	ipv6 = FIELD_GET(QDMA_ETH_RXMSG_IP6_MASK, msg1);
+++	switch(q->qdma->eth->soc->version) {
+++	case en7523:
+++		ipv4 = FIELD_GET(EN7523_QDMA_ETH_RXMSG_IP4_MASK, msg1);
+++		ipv6 = FIELD_GET(EN7523_QDMA_ETH_RXMSG_IP6_MASK, msg1);
+++		break;
+++	case en7581:
+++	case an7583:
+++		ipv4 = FIELD_GET(QDMA_ETH_RXMSG_IP4_MASK, msg1);
+++		ipv6 = FIELD_GET(QDMA_ETH_RXMSG_IP6_MASK, msg1);
+++		break;
+++	}
++ 	if (!ipv4 && !ipv6)
++ 		return 0;
++ 
++@@ -880,6 +971,26 @@
++ 	return 0;
++ }
++ 
+++static bool airoha_qdma_foe_entry_is_valid(struct airoha_eth *eth, u32 hash)
+++{
+++	return airoha_is(eth, en7523) ?
+++	       hash != EN7523_AIROHA_RXD4_FOE_ENTRY_INVALID :
+++	       hash != AN7581_AIROHA_RXD4_FOE_ENTRY_INVALID;
+++}
+++
+++static bool airoha_qdma_should_check_ppe_skb(struct airoha_eth *eth,
+++					     u32 reason)
+++{
+++	if (reason == AIROHA_PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED)
+++		return true;
+++
+++	if (!airoha_is(eth, en7523))
+++		return false;
+++
+++	return reason == AIROHA_PPE_CPU_REASON_HIT_UNBIND ||
+++	       reason == AIROHA_PPE_CPU_REASON_FOE_UNHIT;
+++}
+++
++ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
++ {
++ 	enum dma_data_direction dir = page_pool_get_dma_dir(q->page_pool);
++@@ -904,12 +1015,15 @@
++ 		q->tail = (q->tail + 1) % q->ndesc;
++ 		q->queued--;
++ 
++-		dma_sync_single_for_cpu(eth->dev, e->dma_addr, e->dma_len,
++-					dir);
+++		dma_sync_single_for_cpu(eth->dev, e->dma_addr,
+++					SKB_WITH_OVERHEAD(q->buf_size), dir);
++ 
++ 		page = virt_to_head_page(e->buf);
++-		len = FIELD_GET(QDMA_DESC_LEN_MASK, desc_ctrl);
++-		data_len = q->skb ? AIROHA_RX_LEN(q->buf_size) : e->dma_len;
+++		len = airoha_is(eth, en7523) ?
+++			FIELD_GET(EN7523_QDMA_DESC_LEN_MASK, desc_ctrl) :
+++			FIELD_GET(QDMA_DESC_LEN_MASK, desc_ctrl);
+++		data_len = q->skb ? q->buf_size
+++				  : SKB_WITH_OVERHEAD(q->buf_size);
++ 		if (!len || data_len < len)
++ 			goto free_frag;
++ 
++@@ -973,13 +1087,18 @@
++ 						  &port->dsa_meta[sptag]->dst);
++ 		}
++ 
++-		hash = FIELD_GET(AIROHA_RXD4_FOE_ENTRY, msg1);
++-		if (hash != AIROHA_RXD4_FOE_ENTRY)
+++		hash = airoha_is(eth, en7523) ?
+++		       FIELD_GET(EN7523_QDMA_ETH_RXMSG_PPE_ENTRY_MASK, msg1) :
+++		       FIELD_GET(AIROHA_RXD4_FOE_ENTRY, msg1);
+++		reason = airoha_is(eth, en7523) ?
+++			 FIELD_GET(EN7523_QDMA_ETH_RXMSG_CRSN_MASK, msg1) :
+++			 FIELD_GET(AIROHA_RXD4_PPE_CPU_REASON, msg1);
+++		if (airoha_qdma_foe_entry_is_valid(eth, hash))
++ 			skb_set_hash(q->skb, jhash_1word(hash, 0),
++ 				     PKT_HASH_TYPE_L4);
++ 
++-		reason = FIELD_GET(AIROHA_RXD4_PPE_CPU_REASON, msg1);
++-		if (reason == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED)
+++		if (airoha_qdma_foe_entry_is_valid(eth, hash) &&
+++		    airoha_qdma_should_check_ppe_skb(eth, reason))
++ 			airoha_ppe_check_skb(&eth->ppe->dev, q->skb, hash,
++ 					     false);
++ 
++@@ -1015,7 +1134,7 @@
++ 		int intr_reg = qid < RX_DONE_HIGH_OFFSET ? QDMA_INT_REG_IDX1
++ 							 : QDMA_INT_REG_IDX2;
++ 
++-		for (i = 0; i < ARRAY_SIZE(qdma->irq_banks); i++) {
+++		for (i = 0; i < qdma->eth->soc->irq_banks; i++) {
++ 			if (!(BIT(qid) & RX_IRQ_BANK_PIN_MASK(i)))
++ 				continue;
++ 
++@@ -1135,7 +1254,7 @@
++ {
++ 	int i;
++ 
++-	for (i = 0; i < ARRAY_SIZE(qdma->q_rx); i++) {
+++	for (i = 0; i < qdma->eth->soc->rx_ring; i++) {
++ 		int err;
++ 
++ 		if (!(RX_DONE_INT_MASK & BIT(i))) {
++@@ -1242,7 +1361,7 @@
++ 		done++;
++ 
++ 		qid = FIELD_GET(IRQ_RING_IDX_MASK, val);
++-		if (qid >= ARRAY_SIZE(qdma->q_tx))
+++		if (qid >= eth->soc->tx_ring)
++ 			continue;
++ 
++ 		q = &qdma->q_tx[qid];
++@@ -1354,7 +1473,8 @@
++ 	q->ndesc = size;
++ 
++ 	/* xmit ring drop default setting */
++-	airoha_qdma_set(qdma, REG_TX_RING_BLOCKING(qid),
+++	if (!airoha_is(eth, en7523))
+++		airoha_qdma_set(qdma, REG_TX_RING_BLOCKING(qid),
++ 			TX_RING_IRQ_BLOCKING_TX_DROP_EN_MASK);
++ 
++ 	airoha_qdma_wr(qdma, REG_TX_RING_BASE(qid), dma_addr);
++@@ -1405,9 +1525,9 @@
++ 			return err;
++ 	}
++ 
++-	for (i = 0; i < ARRAY_SIZE(qdma->q_tx); i++) {
+++	for (i = 0; i < qdma->eth->soc->tx_ring; i++) {
++ 		err = airoha_qdma_init_tx_queue(&qdma->q_tx[i], qdma,
++-						TX_DSCP_NUM);
+++						TX_DSCP_NUM(i));
++ 		if (err)
++ 			return err;
++ 	}
++@@ -1428,7 +1548,7 @@
++ 			      qdma, REG_QDMA_GLOBAL_CFG))
++ 		dev_warn(qdma->eth->dev, "QDMA TX DMA busy timeout\n");
++ 
++-	for (i = 0; i < ARRAY_SIZE(qdma->q_tx); i++) {
+++	for (i = 0; i < qdma->eth->soc->tx_ring; i++) {
++ 		struct airoha_queue *q = &qdma->q_tx[i];
++ 		u16 index = 0;
++ 		int j;
++@@ -1630,7 +1750,7 @@
++ {
++ 	int i;
++ 
++-	for (i = 0; i < ARRAY_SIZE(qdma->irq_banks); i++) {
+++	for (i = 0; i < qdma->eth->soc->irq_banks; i++) {
++ 		/* clear pending irqs */
++ 		airoha_qdma_wr(qdma, REG_INT_STATUS(i), 0xffffffff);
++ 		/* setup rx irqs */
++@@ -1649,8 +1769,17 @@
++ 	airoha_qdma_irq_enable(&qdma->irq_banks[0], QDMA_INT_REG_IDX4,
++ 			       TX_COHERENT_HIGH_INT_MASK);
++ 
+++	if (airoha_is(qdma->eth, en7523)) {
+++		airoha_qdma_wr(qdma, 0x30, 0x7C000000);
+++		airoha_qdma_wr(qdma, 0x34, 0x7C007C00);
+++		airoha_qdma_wr(qdma, 0x38, 0x00200000);
+++		airoha_qdma_wr(qdma, 0x3C, 0x00200020);
+++		airoha_qdma_wr(qdma, 0x40, 0x00000030);
+++		airoha_qdma_wr(qdma, 0x6C, 0x00000000);
+++	}
+++
++ 	/* setup irq binding */
++-	for (i = 0; i < ARRAY_SIZE(qdma->q_tx); i++) {
+++	for (i = 0; i < qdma->eth->soc->tx_ring; i++) {
++ 		if (!qdma->q_tx[i].ndesc)
++ 			continue;
++ 
++@@ -1660,6 +1789,15 @@
++ 		else
++ 			airoha_qdma_clear(qdma, REG_TX_RING_BLOCKING(i),
++ 					  TX_RING_IRQ_BLOCKING_CFG_MASK);
+++
+++		if (airoha_is(qdma->eth, en7523)) {
+++			if (i == 0)
+++				airoha_qdma_set(qdma, REG_TX_RING_BLOCKING(i),
+++						TX_RING_IRQ_BLOCKING_TX_DROP_EN_MASK);
+++			else
+++				airoha_qdma_clear(qdma, REG_TX_RING_BLOCKING(i),
+++						TX_RING_IRQ_BLOCKING_TX_DROP_EN_MASK);
+++		}
++ 	}
++ 
++ 	airoha_qdma_wr(qdma, REG_QDMA_GLOBAL_CFG,
++@@ -1675,7 +1813,7 @@
++ 	airoha_qdma_init_qos(qdma);
++ 
++ 	/* disable qdma rx delay interrupt */
++-	for (i = 0; i < ARRAY_SIZE(qdma->q_rx); i++) {
+++	for (i = 0; i < qdma->eth->soc->rx_ring; i++) {
++ 		if (!qdma->q_rx[i].ndesc)
++ 			continue;
++ 
++@@ -1719,7 +1857,7 @@
++ 		rx_intr_mask |= (rx_intr2 << 16);
++ 	}
++ 
++-	for (i = 0; rx_intr_mask && i < ARRAY_SIZE(qdma->q_rx); i++) {
+++	for (i = 0; rx_intr_mask && i < qdma->eth->soc->rx_ring; i++) {
++ 		if (!qdma->q_rx[i].ndesc)
++ 			continue;
++ 
++@@ -1746,8 +1884,12 @@
++ {
++ 	struct airoha_eth *eth = qdma->eth;
++ 	int i, id = qdma - &eth->qdma[0];
+++	qdma->irq_banks = devm_kzalloc(&pdev->dev,
+++		sizeof(*qdma->irq_banks) * eth->soc->irq_banks, GFP_KERNEL);
+++	if (!qdma->irq_banks)
+++			return -ENOMEM;
++ 
++-	for (i = 0; i < ARRAY_SIZE(qdma->irq_banks); i++) {
+++	for (i = 0; i < eth->soc->irq_banks; i++) {
++ 		struct airoha_irq_bank *irq_bank = &qdma->irq_banks[i];
++ 		int err, irq_index = 4 * id + i;
++ 		const char *name;
++@@ -1827,7 +1969,7 @@
++ 			dev_warn(eth->dev, "QDMA RX DMA busy timeout\n");
++ 	}
++ 
++-	for (i = 0; i < ARRAY_SIZE(qdma->q_rx); i++) {
+++	for (i = 0; i < qdma->eth->soc->rx_ring; i++) {
++ 		if (!qdma->q_rx[i].ndesc)
++ 			continue;
++ 
++@@ -1877,6 +2019,22 @@
++ 		return err;
++ 
++ 	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++) {
+++		eth->qdma[i].q_tx = devm_kzalloc(&pdev->dev,
+++			sizeof(*eth->qdma[i].q_tx) * eth->soc->tx_ring,
+++			GFP_KERNEL);
+++		if (!eth->qdma[i].q_tx) {
+++			err = -ENOMEM;
+++			goto error;
+++		}
+++
+++		eth->qdma[i].q_rx = devm_kzalloc(&pdev->dev,
+++			sizeof(*eth->qdma[i].q_rx) * eth->soc->rx_ring,
+++			GFP_KERNEL);
+++		if (!eth->qdma[i].q_rx) {
+++			err = -ENOMEM;
+++			goto error;
+++		}
+++
++ 		err = airoha_qdma_init(pdev, eth, &eth->qdma[i]);
++ 		if (err)
++ 			goto error;
++@@ -1912,7 +2070,7 @@
++ 	for (i = 0; i < ARRAY_SIZE(qdma->q_tx_irq); i++)
++ 		napi_enable(&qdma->q_tx_irq[i].napi);
++ 
++-	for (i = 0; i < ARRAY_SIZE(qdma->q_rx); i++) {
+++	for (i = 0; i < qdma->eth->soc->rx_ring; i++) {
++ 		if (!qdma->q_rx[i].ndesc)
++ 			continue;
++ 
++@@ -1927,7 +2085,7 @@
++ 	for (i = 0; i < ARRAY_SIZE(qdma->q_tx_irq); i++)
++ 		napi_disable(&qdma->q_tx_irq[i].napi);
++ 
++-	for (i = 0; i < ARRAY_SIZE(qdma->q_rx); i++) {
+++	for (i = 0; i < qdma->eth->soc->rx_ring; i++) {
++ 		if (!qdma->q_rx[i].ndesc)
++ 			continue;
++ 
++@@ -2300,7 +2458,7 @@
++ 	airoha_fe_wr(eth, REG_GDM_TXCHN_EN(AIROHA_GDM2_IDX), 0xffffffff);
++ 	airoha_fe_wr(eth, REG_GDM_RXCHN_EN(AIROHA_GDM2_IDX), 0xffff);
++ 
++-	chan = port->id == AIROHA_GDM3_IDX ? airoha_is_7581(eth) ? 4 : 3 : 0;
+++	chan = port->id == AIROHA_GDM3_IDX ? airoha_is(eth, en7581, en7523) ? 4 : 3 : 0;
++ 	airoha_fe_rmw(eth, REG_GDM_LPBK_CFG(AIROHA_GDM2_IDX),
++ 		      LPBK_CHAN_MASK | LPBK_MODE_MASK | LPBK_EN_MASK,
++ 		      FIELD_PREP(LPBK_CHAN_MASK, chan) |
++@@ -2328,7 +2486,7 @@
++ 	for (i = 0; i < eth->soc->num_ppe; i++)
++ 		airoha_ppe_set_cpu_port(dev, i, AIROHA_GDM2_IDX);
++ 
++-	if (port->id == AIROHA_GDM4_IDX && airoha_is_7581(eth)) {
+++	if (port->id == AIROHA_GDM4_IDX && airoha_is(eth, en7581)) {
++ 		u32 mask = FC_ID_OF_SRC_PORT_MASK(dev->nbq);
++ 
++ 		airoha_fe_rmw(eth, REG_SRC_PORT_FC_MAP6, mask,
++@@ -2375,7 +2533,7 @@
++ 	airoha_fe_set(eth, REG_FE_VIP_PORT_EN, BIT(AIROHA_GDM2_IDX));
++ 	airoha_fe_set(eth, REG_FE_IFC_PORT_EN, BIT(AIROHA_GDM2_IDX));
++ 
++-	if (port->id == AIROHA_GDM4_IDX && airoha_is_7581(eth)) {
+++	if (port->id == AIROHA_GDM4_IDX && airoha_is(eth, en7581)) {
++ 		u32 mask = FC_ID_OF_SRC_PORT_MASK(dev->nbq);
++ 
++ 		airoha_fe_rmw(eth, REG_SRC_PORT_FC_MAP6, mask,
++@@ -2429,6 +2587,19 @@
++ 	qdma->users++;
++ 	synchronize_rcu();
++ 
+++	/* Set GSW P0 as WAN1 */
+++	if (airoha_is(dev->qdma->eth, en7523)) {
+++		airoha_fe_rmw(eth, REG_FE_WAN_PORT, WAN1_MASK,
+++				FIELD_PREP(WAN1_MASK, 0x10));
+++		airoha_fe_rmw(eth, REG_FE_WAN_PORT, WAN1_EN_MASK,
+++				FIELD_PREP(WAN1_EN_MASK, 1));
+++		airoha_set_gdm_port_fwd_cfg(eth, REG_GDM_FWD_CFG(dev->port->id),
+++			((dev->port->id == AIROHA_GDM3_IDX ||
+++			  dev->port->id == AIROHA_GDM4_IDX ||
+++			  dev->port->id == AIROHA_GDM2_IDX) &&
+++			  airoha_ppe_is_enabled(eth, 1)) ? 1 : 0);
+++	}
+++
++ 	ppe_id = !airoha_is_lan_gdm_dev(dev) && airoha_ppe_is_enabled(eth, 1);
++ 	airoha_ppe_set_cpu_port(dev, ppe_id, airoha_get_fe_port(dev));
++ 
++@@ -2538,7 +2709,7 @@
++ 	queue = skb->priority % AIROHA_NUM_QOS_QUEUES;
++ 	queue = channel * AIROHA_NUM_QOS_QUEUES + queue;
++ 
++-	return queue < netdev->num_tx_queues ? queue : 0;
+++	return queue % dev->eth->soc->tx_ring;
++ }
++ 
++ static u32 airoha_get_dsa_tag(struct sk_buff *skb, struct net_device *dev)
++@@ -2585,6 +2756,12 @@
++ #endif
++ }
++ 
+++static u32 airoha_get_channel(u32 sp_tag) {
+++	for (int i = 0 ; i <= 5 ; i++)
+++		if (sp_tag & (1 << i)) return i;
+++	return 7;
+++}
+++
++ int airoha_get_fe_port(struct airoha_gdm_dev *dev)
++ {
++ 	struct airoha_gdm_port *port = dev->port;
++@@ -2630,7 +2807,7 @@
++ 	struct airoha_queue *q;
++ 	LIST_HEAD(tx_list);
++ 	dma_addr_t addr;
++-	int i = 0, qid;
+++	int i = 0, qid, chn;
++ 	u16 index;
++ 	u8 fport;
++ 
++@@ -2638,12 +2815,17 @@
++ 	qdma = rcu_dereference(dev->qdma);
++ 	qid = airoha_qdma_get_txq(qdma, skb_get_queue_mapping(skb));
++ 	tag = airoha_get_dsa_tag(skb, netdev);
+++	chn = airoha_get_channel(tag);
++ 
++-	msg0 = FIELD_PREP(QDMA_ETH_TXMSG_CHAN_MASK,
++-			  qid / AIROHA_NUM_QOS_QUEUES) |
++-	       FIELD_PREP(QDMA_ETH_TXMSG_QUEUE_MASK,
++-			  qid % AIROHA_NUM_QOS_QUEUES) |
++-	       FIELD_PREP(QDMA_ETH_TXMSG_SP_TAG_MASK, tag);
+++	if (airoha_is(qdma->eth, en7523))
+++		msg0 = FIELD_PREP(QDMA_ETH_TXMSG_CHAN_MASK, chn) |
+++		       FIELD_PREP(QDMA_ETH_TXMSG_SP_TAG_MASK, tag | 0x8000);
+++	else
+++		msg0 = FIELD_PREP(QDMA_ETH_TXMSG_CHAN_MASK,
+++				  qid / AIROHA_NUM_QOS_QUEUES) |
+++		       FIELD_PREP(QDMA_ETH_TXMSG_QUEUE_MASK,
+++				  qid % AIROHA_NUM_QOS_QUEUES) |
+++		       FIELD_PREP(QDMA_ETH_TXMSG_SP_TAG_MASK, tag);
++ 	if (skb->ip_summed == CHECKSUM_PARTIAL)
++ 		msg0 |= FIELD_PREP(QDMA_ETH_TXMSG_TCO_MASK, 1) |
++ 			FIELD_PREP(QDMA_ETH_TXMSG_UCO_MASK, 1) |
++@@ -2715,7 +2897,9 @@
++ 				     list);
++ 		index = e - q->entry;
++ 
++-		val = FIELD_PREP(QDMA_DESC_LEN_MASK, len);
+++		val = airoha_is(qdma->eth, en7523) ?
+++			FIELD_PREP(EN7523_QDMA_DESC_LEN_MASK, len) :
+++			FIELD_PREP(QDMA_DESC_LEN_MASK, len);
++ 		if (i < nr_frags - 1)
++ 			val |= FIELD_PREP(QDMA_DESC_MORE_MASK, 1);
++ 		WRITE_ONCE(desc->ctrl, cpu_to_le32(val));
++@@ -2724,7 +2908,8 @@
++ 		WRITE_ONCE(desc->data, cpu_to_le32(val));
++ 		WRITE_ONCE(desc->msg0, cpu_to_le32(msg0));
++ 		WRITE_ONCE(desc->msg1, cpu_to_le32(msg1));
++-		WRITE_ONCE(desc->msg2, cpu_to_le32(0xffff));
+++		if (!airoha_is(qdma->eth, en7523))
+++			WRITE_ONCE(desc->msg2, cpu_to_le32(0xffff));
++ 
++ 		if (++i == nr_frags)
++ 			break;
++@@ -3286,10 +3471,10 @@
++ static int airoha_tc_htb_alloc_leaf_queue(struct net_device *netdev,
++ 					  struct tc_htb_qopt_offload *opt)
++ {
++-	u32 channel = TC_H_MIN(opt->classid) % AIROHA_NUM_QOS_CHANNELS;
++-	int err, num_tx_queues = AIROHA_NUM_TX_RING + channel + 1;
++ 	struct airoha_gdm_dev *dev = netdev_priv(netdev);
++ 	struct airoha_qdma *qdma;
+++	u32 channel = TC_H_MIN(opt->classid) % AIROHA_NUM_QOS_CHANNELS;
+++	int err, num_tx_queues = dev->eth->soc->tx_ring + channel + 1;
++ 
++ 	/* Here we need to check the requested QDMA channel is not already
++ 	 * in use by another net_device running on the same QDMA block.
++@@ -3317,7 +3502,7 @@
++ 	}
++ 
++ 	set_bit(channel, dev->qos_sq_bmap);
++-	opt->qid = AIROHA_NUM_TX_RING + channel;
+++	opt->qid = dev->eth->soc->tx_ring + channel;
++ 
++ 	return 0;
++ error:
++@@ -3333,7 +3518,7 @@
++ 	struct airoha_qdma *qdma = airoha_qdma_deref(dev);
++ 	int i;
++ 
++-	for (i = 0; i < ARRAY_SIZE(qdma->q_rx); i++) {
+++	for (i = 0; i < qdma->eth->soc->rx_ring; i++) {
++ 		int err;
++ 
++ 		if (!qdma->q_rx[i].ndesc)
++@@ -3504,7 +3689,7 @@
++ static void airoha_tc_remove_htb_queue(struct net_device *netdev, int queue)
++ {
++ 	struct airoha_gdm_dev *dev = netdev_priv(netdev);
++-	int num_tx_queues = AIROHA_NUM_TX_RING;
+++	int num_tx_queues = dev->eth->soc->tx_ring;
++ 	struct airoha_qdma *qdma;
++ 
++ 	airoha_qdma_set_tx_rate_limit(netdev, queue, 0, 0);
++@@ -3652,8 +3837,7 @@
++ 		return -EINVAL;
++ 	}
++ 
++-	opt->qid = AIROHA_NUM_TX_RING + channel;
++-
+++	opt->qid = dev->eth->soc->tx_ring + channel;
++ 	return 0;
++ }
++ 
++@@ -3941,8 +4125,8 @@
++ 	u8 index;
++ 
++ 	netdev = devm_alloc_etherdev_mqs(eth->dev, sizeof(*dev),
++-					 AIROHA_NUM_NETDEV_TX_RINGS,
++-					 AIROHA_NUM_RX_RING);
+++					 AIROHA_NUM_NETDEV_TX_RINGS(eth->soc),
+++					 eth->soc->rx_ring);
++ 	if (!netdev) {
++ 		dev_err(eth->dev, "alloc_etherdev failed\n");
++ 		return -ENOMEM;
++@@ -3958,7 +4142,7 @@
++ 	SET_NETDEV_DEV(netdev, eth->dev);
++ 
++ 	/* reserve hw queues for HTB offloading */
++-	err = netif_set_real_num_tx_queues(netdev, AIROHA_NUM_TX_RING);
+++	err = netif_set_real_num_tx_queues(netdev, eth->soc->tx_ring);
++ 	if (err)
++ 		return err;
++ 
++@@ -3976,7 +4160,7 @@
++ 	 * and PCIE1 respectively.
++ 	 */
++ 	index = nbq;
++-	if (index && airoha_is_7581(eth) && port->id == AIROHA_GDM3_IDX)
+++	if (index && airoha_is(eth, en7581, en7523) && port->id == AIROHA_GDM3_IDX)
++ 		index -= 4;
++ 
++ 	if (index >= ARRAY_SIZE(port->devs) || port->devs[index]) {
++@@ -3987,7 +4171,7 @@
++ 	netdev->dev.of_node = of_node_get(np);
++ 	dev = netdev_priv(netdev);
++ 	u64_stats_init(&dev->stats.syncp);
++-	for (i = 0; i < ARRAY_SIZE(dev->txq_lock); i++)
+++	for (i = 0; i < AIROHA_NUM_NETDEV_TX_RINGS(eth->soc); i++)
++ 		spin_lock_init(&dev->txq_lock[i]);
++ 	dev->port = port;
++ 	dev->eth = eth;
++@@ -4037,7 +4221,7 @@
++ 		return err;
++ 
++ 	/* Default nbq value to ensure backward compatibility */
++-	nbq = id == AIROHA_GDM3_IDX && airoha_is_7581(eth) ? 4 : 0;
+++	nbq = id == AIROHA_GDM3_IDX && airoha_is(eth, en7581, en7523) ? 4 : 0;
++ 
++ 	for_each_child_of_node(np, node) {
++ 		/* Multiple external serdes connected to the FE GDM port via an
++@@ -4134,6 +4318,11 @@
++ 		return dev_err_probe(eth->dev, PTR_ERR(eth->fe_regs),
++ 				     "failed to iomap fe regs\n");
++ 
+++	eth->gdmp_regs = devm_platform_ioremap_resource_byname(pdev, "gdmp");
+++	if (IS_ERR(eth->gdmp_regs))
+++		return dev_err_probe(eth->dev, PTR_ERR(eth->gdmp_regs),
+++				     "failed to iomap gdmp regs\n");
+++
++ 	eth->rsts[0].id = "fe";
++ 	eth->rsts[1].id = "pdma";
++ 	eth->rsts[2].id = "qdma";
++@@ -4236,7 +4425,6 @@
++ 		airoha_metadata_dst_free(port);
++ 	}
++ 	airoha_hw_cleanup(eth);
++-error_netdev_free:
++ 	free_netdev(eth->napi_dev);
++ 	platform_set_drvdata(pdev, NULL);
++ 
++@@ -4280,6 +4468,84 @@
++ 	platform_set_drvdata(pdev, NULL);
++ }
++ 
+++static const char * const en7523_xsi_rsts_names[] = {
+++	"hsi0-mac",
+++	"hsi1-mac",
+++	"hsi-mac",
+++};
+++
+++static int airoha_en7523_get_sport(struct airoha_gdm_port *port, int nbq)
+++{
+++	switch (port->id) {
+++	case AIROHA_GDM3_IDX:
+++		if (nbq == 4)
+++			return HSGMII_LAN_7523_PCIE0_SRCPORT;
+++		if (nbq == 5)
+++			return HSGMII_LAN_7523_PCIE1_SRCPORT;
+++		if (nbq == 1)
+++			return HSGMII_LAN_7523_USB_SRCPORT;
+++		if (!nbq)
+++			return HSGMII_LAN_7523_ETH_SRCPORT;
+++		break;
+++	default:
+++		break;
+++	}
+++	return -EINVAL;
+++}
+++
+++static u32 airoha_en7523_get_vip_port(struct airoha_gdm_port *port, int nbq)
+++{
+++	switch (port->id) {
+++	case AIROHA_GDM3_IDX:
+++		if (nbq == 4)
+++			return XSI_PCIE0_VIP_PORT_MASK;
+++		if (nbq == 5)
+++			return XSI_PCIE1_VIP_PORT_MASK;
+++		if (!nbq)
+++			return XSI_ETH_VIP_PORT_MASK;
+++		if (nbq == 1)
+++			return XSI_USB_VIP_PORT_MASK;
+++		break;
+++	default:
+++		break;
+++	}
+++
+++	return 0;
+++}
+++
+++static int airoha_en7523_get_dev_from_sport(struct airoha_qdma_desc *desc,
+++					    u16 *port, u16 *dev)
+++{
+++	u32 sport = FIELD_GET(EN7523_QDMA_ETH_RXMSG_SPORT_MASK,
+++			      le32_to_cpu(READ_ONCE(desc->msg1)));
+++
+++	*dev = 0;
+++	switch (sport) {
+++	case 0x10 ... 0x14:
+++		*port = 0; /* GDM1 */
+++		break;
+++	case 0x2 ... 0x4:
+++		*port = sport - 1;
+++		break;
+++	case HSGMII_LAN_7523_PCIE1_SRCPORT:
+++		*dev = 1;
+++		fallthrough;
+++	case HSGMII_LAN_7523_PCIE0_SRCPORT:
+++		*port = 2; /* GDM3 */
+++		break;
+++	case HSGMII_LAN_7523_USB_SRCPORT:
+++		*dev = 1;
+++		fallthrough;
+++	case HSGMII_LAN_7523_ETH_SRCPORT:
+++		*port = 2; /* GDM3 */
+++		break;
+++	default:
+++		return -EINVAL;
+++	}
+++
+++	return 0;
+++}
+++
++ static const char * const en7581_xsi_rsts_names[] = {
++ 	"hsi0-mac",
++ 	"hsi1-mac",
++@@ -4445,10 +4711,16 @@
++ }
++ 
++ static const struct airoha_eth_soc_data en7581_soc_data = {
++-	.version = 0x7581,
+++	.version = en7581,
++ 	.xsi_rsts_names = en7581_xsi_rsts_names,
++ 	.num_xsi_rsts = ARRAY_SIZE(en7581_xsi_rsts_names),
++ 	.num_ppe = 2,
+++	.rx_ring = 32,
+++	.tx_ring = 32,
+++	.irq_banks = 4,
+++	.ppe_stats_entries = 4 * 1024,
+++	.ppe_sram_entries = 8 * 1024,
+++	.ppe_dram_entries = 16 * 1024,
++ 	.ops = {
++ 		.get_sport = airoha_en7581_get_sport,
++ 		.get_vip_port = airoha_en7581_get_vip_port,
++@@ -4457,10 +4729,16 @@
++ };
++ 
++ static const struct airoha_eth_soc_data an7583_soc_data = {
++-	.version = 0x7583,
+++	.version = an7583,
++ 	.xsi_rsts_names = an7583_xsi_rsts_names,
++ 	.num_xsi_rsts = ARRAY_SIZE(an7583_xsi_rsts_names),
++ 	.num_ppe = 1,
+++	.rx_ring = 32,
+++	.tx_ring = 32,
+++	.irq_banks = 4,
+++	.ppe_stats_entries = 4 * 1024,
+++	.ppe_sram_entries = 8 * 1024,
+++	.ppe_dram_entries = 16 * 1024,
++ 	.ops = {
++ 		.get_sport = airoha_an7583_get_sport,
++ 		.get_vip_port = airoha_an7583_get_vip_port,
++@@ -4468,7 +4746,26 @@
++ 	},
++ };
++ 
+++static const struct airoha_eth_soc_data en7523_soc_data = {
+++	.version = en7523,
+++	.xsi_rsts_names = en7523_xsi_rsts_names,
+++	.num_xsi_rsts = ARRAY_SIZE(en7523_xsi_rsts_names),
+++	.rx_ring = 16,
+++	.tx_ring = 8,
+++	.num_ppe = 1,
+++	.irq_banks = 2,
+++	.ppe_stats_entries = 0,
+++	.ppe_sram_entries = 512,
+++	.ppe_dram_entries = 16 * 1024,
+++	.ops = {
+++		.get_sport = airoha_en7523_get_sport,
+++		.get_vip_port = airoha_en7523_get_vip_port,
+++		.get_dev_from_sport = airoha_en7523_get_dev_from_sport,
+++	},
+++};
+++
++ static const struct of_device_id of_airoha_match[] = {
+++	{ .compatible = "airoha,en7523-eth", .data = &en7523_soc_data },
++ 	{ .compatible = "airoha,en7581-eth", .data = &en7581_soc_data },
++ 	{ .compatible = "airoha,an7583-eth", .data = &an7583_soc_data },
++ 	{ /* sentinel */ }
++--- a/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-20 14:03:29.285338169 +0700
+++++ b/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-20 14:03:14.293168117 +0700
++@@ -19,7 +19,6 @@
++ #define AIROHA_MAX_NUM_GDM_PORTS	4
++ #define AIROHA_MAX_NUM_GDM_DEVS		2
++ #define AIROHA_MAX_NUM_QDMA		2
++-#define AIROHA_MAX_NUM_IRQ_BANKS	4
++ #define AIROHA_MAX_DSA_PORTS		7
++ #define AIROHA_MAX_NUM_RSTS		3
++ #define AIROHA_MAX_MTU			9220
++@@ -29,7 +28,7 @@
++ #define AIROHA_NUM_QOS_QUEUES		8
++ #define AIROHA_NUM_TX_RING		32
++ #define AIROHA_NUM_RX_RING		32
++-#define AIROHA_NUM_NETDEV_TX_RINGS	(AIROHA_NUM_TX_RING + \
+++#define AIROHA_NUM_NETDEV_TX_RINGS(_soc) ((_soc)->tx_ring + \
++ 					 AIROHA_NUM_QOS_CHANNELS)
++ #define AIROHA_FE_MC_MAX_VLAN_TABLE	64
++ #define AIROHA_FE_MC_MAX_VLAN_PORT	16
++@@ -38,7 +37,15 @@
++ #define AIROHA_RX_LEN(_n)		((_n) - AIROHA_RX_HEADROOM)
++ #define HW_DSCP_NUM			2048
++ #define IRQ_QUEUE_LEN(_n)		((_n) ? 1024 : 2048)
++-#define TX_DSCP_NUM			1024
+++#define TX_DSCP_NUM(_n)		\
+++	((_n) == 0 ? 1536 :	\
+++	 (_n) == 1 ? 128 :	\
+++	 (_n) == 2 ? 128 :	\
+++	 (_n) == 3 ? 128 :	\
+++	 (_n) == 4 ? 128 :	\
+++	 (_n) == 5 ? 128 :	\
+++	 (_n) == 6 ? 1024 :	\
+++	 (_n) == 7 ? 4096 : 1024)
++ #define RX_DSCP_NUM(_n)			\
++ 	((_n) ==  2 ? 128 :		\
++ 	 (_n) ==  4 ? 128 :		\
++@@ -48,7 +55,9 @@
++ 
++ #define AIROHA_LRO_PAGE_ORDER		get_order(SZ_16K)
++ #define AIROHA_MAX_NUM_LRO_QUEUES	8
+++#define EN7523_AIROHA_MAX_NUM_LRO_QUEUES	4
++ #define AIROHA_RXQ_LRO_EN_MASK		GENMASK(31, 24)
+++#define EN7523_AIROHA_RXQ_LRO_EN_MASK	GENMASK(14, 11)
++ #define AIROHA_RXQ_LRO_MAX_AGG_COUNT	64
++ #define AIROHA_RXQ_LRO_MAX_AGG_TIME	100
++ #define AIROHA_RXQ_LRO_MAX_AGE_TIME	2000
++@@ -64,11 +73,8 @@
++ #define QDMA_METER_IDX(_n)		((_n) & 0xff)
++ #define QDMA_METER_GROUP(_n)		(((_n) >> 8) & 0x3)
++ 
++-#define PPE_SRAM_NUM_ENTRIES		(8 * 1024)
++-#define PPE_STATS_NUM_ENTRIES		(4 * 1024)
++-#define PPE_DRAM_NUM_ENTRIES		(16 * 1024)
++ #define PPE_ENTRY_SIZE			80
++-#define PPE_RAM_NUM_ENTRIES_SHIFT(_n)	(__ffs((_n) >> 10))
+++#define PPE_RAM_NUM_ENTRIES_SHIFT(_n)	((_n) == 512 ? 7 : __ffs((_n) >> 10))
++ 
++ #define MTK_HDR_LEN			4
++ #define MTK_HDR_XMIT_TAGGED_TPID_8100	1
++@@ -80,6 +86,8 @@
++ 	QDMA_INT_REG_IDX2,
++ 	QDMA_INT_REG_IDX3,
++ 	QDMA_INT_REG_IDX4,
+++	QDMA_INT_REG_IDX5,
+++	QDMA_INT_REG_IDX6,
++ 	QDMA_INT_REG_MAX
++ };
++ 
++@@ -97,6 +105,13 @@
++ };
++ 
++ enum {
+++	HSGMII_LAN_7523_PCIE0_SRCPORT	= 0x16,
+++	HSGMII_LAN_7523_PCIE1_SRCPORT,
+++	HSGMII_LAN_7523_USB_SRCPORT,
+++	HSGMII_LAN_7523_ETH_SRCPORT	= 0xffff,
+++};
+++
+++enum {
++ 	XSI_PCIE0_VIP_PORT_MASK	= BIT(22),
++ 	XSI_PCIE1_VIP_PORT_MASK	= BIT(23),
++ 	XSI_USB_VIP_PORT_MASK	= BIT(25),
++@@ -450,6 +465,8 @@
++ 		u32 ports;
++ 	};
++ 
+++	u32 rsv2[3];
+++	
++ 	u32 data;
++ 
++ 	u32 ib2;
++@@ -577,12 +594,12 @@
++ 
++ 	int users;
++ 
++-	struct airoha_irq_bank irq_banks[AIROHA_MAX_NUM_IRQ_BANKS];
+++	struct airoha_irq_bank *irq_banks;
++ 
++ 	struct airoha_tx_irq_queue q_tx_irq[AIROHA_NUM_TX_IRQ];
++ 
++-	struct airoha_queue q_tx[AIROHA_NUM_TX_RING];
++-	struct airoha_queue q_rx[AIROHA_NUM_RX_RING];
+++	struct airoha_queue *q_tx;
+++	struct airoha_queue *q_rx;
++ 
++ 	DECLARE_BITMAP(qos_channel_map, AIROHA_NUM_QOS_CHANNELS);
++ };
++@@ -611,7 +628,7 @@
++ 	/* Serialize netdev_tx_completed_queue() calls per TX queue during
++ 	 * QDMA migration.
++ 	 */
++-	spinlock_t txq_lock[AIROHA_NUM_NETDEV_TX_RINGS];
+++	spinlock_t txq_lock[AIROHA_NUM_TX_RING + AIROHA_NUM_QOS_CHANNELS];
++ 
++ 	struct phylink *phylink;
++ 	struct phylink_config phylink_config;
++@@ -628,8 +645,14 @@
++ 	struct metadata_dst *dsa_meta[AIROHA_MAX_DSA_PORTS];
++ };
++ 
++-#define AIROHA_RXD4_PPE_CPU_REASON	GENMASK(20, 16)
++-#define AIROHA_RXD4_FOE_ENTRY		GENMASK(15, 0)
+++#define AIROHA_RXD4_PPE_CPU_REASON			GENMASK(20, 16)
+++#define AIROHA_RXD4_FOE_ENTRY				GENMASK(15, 0)
+++#define AN7581_AIROHA_RXD4_FOE_ENTRY_INVALID		0xffff
+++#define EN7523_AIROHA_RXD4_FOE_ENTRY_INVALID		0x7fff
+++
+++#define AIROHA_PPE_CPU_REASON_FOE_UNHIT			0x0d
+++#define AIROHA_PPE_CPU_REASON_HIT_UNBIND		0x0e
+++#define AIROHA_PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED	0x0f
++ 
++ struct airoha_ppe {
++ 	struct airoha_ppe_dev dev;
++@@ -639,6 +662,7 @@
++ 	dma_addr_t foe_dma;
++ 
++ 	struct rhashtable l2_flows;
+++	struct hlist_head pending_flows;
++ 
++ 	struct hlist_head *foe_flow;
++ 	u16 *foe_check_time;
++@@ -654,6 +678,11 @@
++ 	const char * const *xsi_rsts_names;
++ 	int num_xsi_rsts;
++ 	int num_ppe;
+++	int tx_ring, rx_ring;
+++	int irq_banks;
+++	u32 ppe_stats_entries;
+++	u32 ppe_sram_entries;
+++	u32 ppe_dram_entries;
++ 	struct {
++ 		int (*get_sport)(struct airoha_gdm_port *port, int nbq);
++ 		u32 (*get_vip_port)(struct airoha_gdm_port *port, int nbq);
++@@ -669,6 +698,7 @@
++ 
++ 	unsigned long state;
++ 	void __iomem *fe_regs;
+++	void __iomem *gdmp_regs;
++ 
++ 	struct airoha_npu __rcu *npu;
++ 
++@@ -716,7 +746,7 @@
++ 
++ static inline u16 airoha_qdma_get_txq(struct airoha_qdma *qdma, u16 qid)
++ {
++-	return qid % ARRAY_SIZE(qdma->q_tx);
+++	return qid % qdma->eth->soc->tx_ring;
++ }
++ 
++ static inline bool airoha_is_lan_gdm_dev(struct airoha_gdm_dev *dev)
++@@ -724,26 +754,46 @@
++ 	return !test_bit(AIROHA_DEV_F_WAN, &dev->flags);
++ }
++ 
++-static inline bool airoha_is_7581(struct airoha_eth *eth)
++-{
++-	return eth->soc->version == 0x7581;
++-}
++-
++-static inline bool airoha_is_7583(struct airoha_eth *eth)
++-{
++-	return eth->soc->version == 0x7583;
++-}
+++enum airoha_ids {
+++	en7523 = 0x7523,
+++	en7581 = 0x7581,
+++	an7583 = 0x7583,
+++};
+++
+++#define airoha_is(eth, ...) ({ \
+++	const enum airoha_ids _ids[] = {__VA_ARGS__, 0}; \
+++	bool _found = false; \
+++	for (int _i = 0; _ids[_i] != 0; _i++) { \
+++		if (_ids[_i] == (eth)->soc->version) { \
+++			_found = true; \
+++			break; \
+++		} \
+++	} \
+++	_found; \
+++})
++ 
++ static inline bool airoha_qdma_is_lro_queue(struct airoha_queue *q)
++ {
++ 	struct airoha_qdma *qdma = q->qdma;
++ 	int qid = q - &qdma->q_rx[0];
++-
++-	/* EN7581 SoC supports at most 8 LRO rx queues */
++-	BUILD_BUG_ON(hweight32(AIROHA_RXQ_LRO_EN_MASK) >
++-		     AIROHA_MAX_NUM_LRO_QUEUES);
++-
++-	return !!(AIROHA_RXQ_LRO_EN_MASK & BIT(qid));
+++	
+++	switch (qdma->eth->soc->version) {
+++	case en7523:
+++		/* en7523 11-14 */
+++		BUILD_BUG_ON(hweight32(EN7523_AIROHA_RXQ_LRO_EN_MASK) >
+++			     EN7523_AIROHA_MAX_NUM_LRO_QUEUES);
+++
+++		return !!(EN7523_AIROHA_RXQ_LRO_EN_MASK & BIT(qid));
+++	case en7581:
+++	case an7583:
+++		/* EN7581 SoC supports at most 8 LRO rx queues (24-31) */
+++		BUILD_BUG_ON(hweight32(AIROHA_RXQ_LRO_EN_MASK) >
+++			     AIROHA_MAX_NUM_LRO_QUEUES);
+++	
+++		return !!(AIROHA_RXQ_LRO_EN_MASK & BIT(qid));
+++	default:
+++		return false;
+++	}
++ }
++ 
++ int airoha_get_fe_port(struct airoha_gdm_dev *dev);
++--- a/drivers/net/ethernet/airoha/airoha_ppe.c	2026-12-20 14:03:29.285258358 +0700
+++++ b/drivers/net/ethernet/airoha/airoha_ppe.c	2026-12-20 14:03:14.293074655 +0700
++@@ -5,6 +5,7 @@
++  */
++ 
++ #include <linux/ip.h>
+++#include <linux/if_vlan.h>
++ #include <linux/ipv6.h>
++ #include <linux/of_platform.h>
++ #include <linux/platform_device.h>
++@@ -41,10 +42,10 @@
++ 	if (!IS_ENABLED(CONFIG_NET_AIROHA_FLOW_STATS))
++ 		return -EOPNOTSUPP;
++ 
++-	if (airoha_is_7583(ppe->eth))
+++	if (airoha_is(ppe->eth, an7583))
++ 		return -EOPNOTSUPP;
++ 
++-	return PPE_STATS_NUM_ENTRIES;
+++	return ppe->eth->soc->ppe_stats_entries;
++ }
++ 
++ static int airoha_ppe_get_total_num_stats_entries(struct airoha_ppe *ppe)
++@@ -64,14 +65,63 @@
++ {
++ 	struct airoha_eth *eth = ppe->eth;
++ 
++-	return PPE_SRAM_NUM_ENTRIES * eth->soc->num_ppe;
+++	return ppe->eth->soc->ppe_sram_entries * eth->soc->num_ppe;
+++}
+++
+++static u32 airoha_ppe_get_num_entries_shift(u32 entries)
+++{
+++	switch (entries) {
+++	case 512:
+++		return 7;
+++	default:
+++		return __ffs(entries >> 10);
+++	}
+++}
+++
+++static int airoha_ppe_hw_to_sw_idx(struct airoha_ppe *ppe, u32 hw_idx,
+++				   u32 *sw_idx)
+++{
+++	u32 sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
+++	u32 dram_num_entries = ppe->eth->soc->ppe_dram_entries;
+++	u32 ppe_num_entries = sram_num_entries + dram_num_entries;
+++
+++	if (!airoha_is(ppe->eth, en7523)) {
+++		if (hw_idx >= ppe_num_entries)
+++			return -ERANGE;
+++
+++		*sw_idx = hw_idx;
+++		return 0;
+++	}
+++
+++	if (hw_idx < sram_num_entries) {
+++		*sw_idx = hw_idx;
+++		return 0;
+++	}
+++
+++	if (hw_idx >= ppe->eth->soc->ppe_dram_entries &&
+++	    hw_idx < ppe->eth->soc->ppe_dram_entries + dram_num_entries) {
+++		*sw_idx = sram_num_entries + hw_idx - dram_num_entries;
+++		return 0;
+++	}
+++
+++	return -ERANGE;
+++}
+++
+++static u32 airoha_ppe_sw_to_hw_idx(struct airoha_ppe *ppe, u32 sw_idx)
+++{
+++	u32 sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
+++
+++	if (airoha_is(ppe->eth, en7523) && sw_idx >= sram_num_entries)
+++		return ppe->eth->soc->ppe_dram_entries + sw_idx - sram_num_entries;
+++
+++	return sw_idx;
++ }
++ 
++ u32 airoha_ppe_get_total_num_entries(struct airoha_ppe *ppe)
++ {
++ 	u32 sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
++ 
++-	return sram_num_entries + PPE_DRAM_NUM_ENTRIES;
+++	return sram_num_entries + ppe->eth->soc->ppe_dram_entries;
++ }
++ 
++ bool airoha_ppe_is_enabled(struct airoha_eth *eth, int index)
++@@ -96,6 +146,8 @@
++ 	u32 fe_cpu_port;
++ 
++ 	fe_cpu_port = qdma_id ? FE_PSE_PORT_CDM2 : FE_PSE_PORT_CDM1;
+++
+++	dev_info(eth->dev, "Setting CPU port for PPE %d, fport %d to CDM%d\n", ppe_id, fport, qdma_id ? 2 : 1);
++ 	airoha_fe_rmw(eth, REG_PPE_DFT_CPORT(ppe_id, fport),
++ 		      DFT_CPORT_MASK(fport),
++ 		      __field_prep(DFT_CPORT_MASK(fport), fe_cpu_port));
++@@ -130,6 +182,8 @@
++ 
++ 	ppe_id = !airoha_is_lan_gdm_dev(dev) && airoha_ppe_is_enabled(eth, 1);
++ 	index = port->id == AIROHA_GDM4_IDX ? 7 : port->id;
+++
+++	dev_info(eth->dev, "Setting PPE %d MTU for index %d to %u\n", ppe_id, index, len);
++ 	airoha_fe_rmw(eth, REG_PPE_MTU(ppe_id, index),
++ 		      FP_EGRESS_MTU_MASK(index),
++ 		      __field_prep(FP_EGRESS_MTU_MASK(index), len));
++@@ -137,22 +191,26 @@
++ 
++ static void airoha_ppe_hw_init(struct airoha_ppe *ppe)
++ {
++-	u32 sram_ppe_num_data_entries = PPE_SRAM_NUM_ENTRIES, sram_num_entries;
+++	u32 sram_ppe_num_data_entries = ppe->eth->soc->ppe_sram_entries, sram_num_entries;
++ 	u32 sram_tb_size, dram_num_entries;
++ 	struct airoha_eth *eth = ppe->eth;
++ 	int i, sram_num_stats_entries;
++ 
+++	dev_info(eth->dev, "Initializing PPE Hardware\n");
++ 	sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
++ 	sram_tb_size = sram_num_entries * sizeof(struct airoha_foe_entry);
++-	dram_num_entries = PPE_RAM_NUM_ENTRIES_SHIFT(PPE_DRAM_NUM_ENTRIES);
+++	dram_num_entries = airoha_ppe_get_num_entries_shift(eth->soc->ppe_dram_entries);
++ 
++ 	sram_num_stats_entries = airoha_ppe_get_num_stats_entries(ppe);
++ 	if (sram_num_stats_entries > 0)
++ 		sram_ppe_num_data_entries -= sram_num_stats_entries;
++ 	sram_ppe_num_data_entries =
++-		PPE_RAM_NUM_ENTRIES_SHIFT(sram_ppe_num_data_entries);
+++		airoha_ppe_get_num_entries_shift(sram_ppe_num_data_entries);
++ 
++ 	for (i = 0; i < eth->soc->num_ppe; i++) {
+++		dev_info(eth->dev, "Configuring PPE %d: SRAM entries %u, DRAM entries %u, stats entries %d\n",
+++			 i, sram_ppe_num_data_entries, dram_num_entries, sram_num_stats_entries);
+++
++ 		airoha_fe_wr(eth, REG_PPE_TB_BASE(i),
++ 			     ppe->foe_dma + sram_tb_size);
++ 
++@@ -167,31 +225,111 @@
++ 			      FIELD_PREP(PPE_BIND_AGE1_DELTA_TCP_FIN, 1) |
++ 			      FIELD_PREP(PPE_BIND_AGE1_DELTA_TCP, 60));
++ 
++-		airoha_fe_rmw(eth, REG_PPE_TB_HASH_CFG(i),
++-			      PPE_SRAM_TABLE_EN_MASK |
++-			      PPE_SRAM_HASH1_EN_MASK |
++-			      PPE_DRAM_TABLE_EN_MASK |
++-			      PPE_SRAM_HASH0_MODE_MASK |
++-			      PPE_SRAM_HASH1_MODE_MASK |
++-			      PPE_DRAM_HASH0_MODE_MASK |
++-			      PPE_DRAM_HASH1_MODE_MASK,
++-			      FIELD_PREP(PPE_SRAM_TABLE_EN_MASK, 1) |
++-			      FIELD_PREP(PPE_SRAM_HASH1_EN_MASK, 1) |
++-			      FIELD_PREP(PPE_SRAM_HASH1_MODE_MASK, 1) |
++-			      FIELD_PREP(PPE_DRAM_HASH1_MODE_MASK, 3));
++-
++-		airoha_fe_rmw(eth, REG_PPE_TB_CFG(i),
++-			      PPE_TB_CFG_SEARCH_MISS_MASK |
++-			      PPE_SRAM_TB_NUM_ENTRY_MASK |
++-			      PPE_DRAM_TB_NUM_ENTRY_MASK |
++-			      PPE_TB_CFG_KEEPALIVE_MASK |
++-			      PPE_TB_ENTRY_SIZE_MASK,
++-			      FIELD_PREP(PPE_TB_CFG_SEARCH_MISS_MASK, 3) |
++-			      FIELD_PREP(PPE_TB_ENTRY_SIZE_MASK, 0) |
++-			      FIELD_PREP(PPE_SRAM_TB_NUM_ENTRY_MASK,
++-					 sram_ppe_num_data_entries) |
++-			      FIELD_PREP(PPE_DRAM_TB_NUM_ENTRY_MASK,
++-					 dram_num_entries));
+++		switch (eth->soc->version) {
+++		case en7523:
+++			/**
+++			 * the en7523 support for 64 and 80 bytes, current use 80 bytes for ppe
+++			 * 0 = 64 Bytes
+++			 * 1 = 80 Bytes
+++			 */
+++
+++			airoha_fe_rmw(eth, REG_PPE_TB_CFG(i),
+++				      EN7523_PPE_SRAM_TABLE_EN_MASK |
+++				      EN7523_PPE_SRAM_HASH1_EN_MASK |
+++				      EN7523_PPE_DRAM_TABLE_EN_MASK |
+++				      EN7523_PPE_SRAM_HASH0_MODE_MASK |
+++				      EN7523_PPE_SRAM_HASH1_MODE_MASK |
+++				      EN7523_PPE_DRAM_HASH0_MODE_MASK,
+++				      FIELD_PREP(EN7523_PPE_SRAM_TABLE_EN_MASK, 1) |
+++				      FIELD_PREP(EN7523_PPE_SRAM_HASH1_EN_MASK, 1) |
+++				      FIELD_PREP(EN7523_PPE_DRAM_TABLE_EN_MASK, 1) |
+++				      FIELD_PREP(EN7523_PPE_SRAM_HASH0_MODE_MASK, 3) |
+++				      FIELD_PREP(EN7523_PPE_SRAM_HASH1_MODE_MASK, 1) |
+++				      FIELD_PREP(EN7523_PPE_DRAM_HASH0_MODE_MASK, 3));
+++
+++			airoha_fe_rmw(eth, REG_PPE_TB_CFG(i),
+++				      PPE_SRAM_TB_NUM_ENTRY_MASK |
+++				      PPE_DRAM_TB_NUM_ENTRY_MASK |
+++				      PPE_TB_CFG_SEARCH_MISS_MASK |
+++				      PPE_TB_CFG_KEEPALIVE_MASK |
+++				      PPE_TB_CFG_AGE_TCP_FIN_MASK |
+++				      PPE_TB_CFG_AGE_UDP_MASK |
+++				      PPE_TB_CFG_AGE_TCP_MASK |
+++				      PPE_TB_CFG_AGE_UNBIND_MASK |
+++				      PPE_TB_CFG_AGE_NON_L4_MASK |
+++				      PPE_TB_CFG_AGE_PREBIND_MASK |
+++				      PPE_TB_ENTRY_SIZE_MASK,
+++				      FIELD_PREP(PPE_TB_CFG_SEARCH_MISS_MASK, 3) |
+++				      FIELD_PREP(PPE_TB_CFG_KEEPALIVE_MASK, 3) |
+++				      FIELD_PREP(PPE_TB_ENTRY_SIZE_MASK, 1) |
+++				      PPE_TB_CFG_AGE_TCP_FIN_MASK |
+++				      PPE_TB_CFG_AGE_UDP_MASK |
+++				      PPE_TB_CFG_AGE_TCP_MASK |
+++				      PPE_TB_CFG_AGE_UNBIND_MASK |
+++				      PPE_TB_CFG_AGE_NON_L4_MASK |
+++				      PPE_TB_CFG_AGE_PREBIND_MASK |
+++				      FIELD_PREP(PPE_SRAM_TB_NUM_ENTRY_MASK, sram_ppe_num_data_entries) |
+++				      FIELD_PREP(PPE_DRAM_TB_NUM_ENTRY_MASK, dram_num_entries));
+++
+++			if (FIELD_GET(PPE_SRAM_TB_NUM_ENTRY_MASK,
+++				      airoha_fe_rr(eth, REG_PPE_TB_CFG(i))) != sram_ppe_num_data_entries) {
+++				u32 tb_cfg = airoha_fe_rr(eth, REG_PPE_TB_CFG(i));
+++
+++				dev_warn(eth->dev,
+++					 "EN7523 PPE%d SRAM size mismatch: wrote %u, read %lu, TB_CFG=%08x\n",
+++					 i, sram_ppe_num_data_entries,
+++					 FIELD_GET(PPE_SRAM_TB_NUM_ENTRY_MASK, tb_cfg),
+++					 tb_cfg);
+++			}
+++
+++			airoha_fe_set(eth, REG_PPE_PPE_FLOW_CFG(i),
+++				      PPE_FLOW_CFG_IP4_NAPT_MASK |
+++				      PPE_FLOW_CFG_IP4_NAT_MASK |
+++				      PPE_FLOW_CFG_IP6_3T_ROUTE_MASK |
+++				      PPE_FLOW_CFG_IP6_5T_ROUTE_MASK |
+++				      PPE_FLOW_CFG_L2_BRIDGE_MASK);
+++
+++			break;
+++		case en7581:
+++		case an7583:
+++			airoha_fe_rmw(eth, REG_PPE_TB_HASH_CFG(i),
+++				      EN7581_PPE_SRAM_TABLE_EN_MASK |
+++				      EN7581_PPE_SRAM_HASH1_EN_MASK |
+++				      EN7581_PPE_DRAM_TABLE_EN_MASK |
+++				      EN7581_PPE_SRAM_HASH0_MODE_MASK |
+++				      EN7581_PPE_SRAM_HASH1_MODE_MASK |
+++				      EN7581_PPE_DRAM_HASH0_MODE_MASK |
+++				      EN7581_PPE_DRAM_HASH1_MODE_MASK,
+++				      FIELD_PREP(EN7581_PPE_SRAM_TABLE_EN_MASK, 1) |
+++				      FIELD_PREP(EN7581_PPE_SRAM_HASH1_EN_MASK, 1) |
+++				      FIELD_PREP(EN7581_PPE_DRAM_TABLE_EN_MASK, 1) |
+++				      FIELD_PREP(EN7581_PPE_SRAM_HASH0_MODE_MASK, 1) |
+++				      FIELD_PREP(EN7581_PPE_SRAM_HASH1_MODE_MASK, 1) |
+++				      FIELD_PREP(EN7581_PPE_DRAM_HASH0_MODE_MASK, 1) |
+++				      FIELD_PREP(EN7581_PPE_DRAM_HASH1_MODE_MASK, 3));
+++
+++			airoha_fe_rmw(eth, REG_PPE_TB_CFG(i),
+++				      PPE_TB_CFG_SEARCH_MISS_MASK |
+++				      PPE_SRAM_TB_NUM_ENTRY_MASK |
+++				      PPE_DRAM_TB_NUM_ENTRY_MASK |
+++				      PPE_TB_CFG_KEEPALIVE_MASK |
+++				      PPE_TB_ENTRY_SIZE_MASK,
+++				      FIELD_PREP(PPE_TB_CFG_SEARCH_MISS_MASK, 3) |
+++				      FIELD_PREP(PPE_TB_CFG_KEEPALIVE_MASK, 3) |
+++				      FIELD_PREP(PPE_TB_ENTRY_SIZE_MASK, 0) |
+++				      FIELD_PREP(PPE_SRAM_TB_NUM_ENTRY_MASK,
+++						 sram_ppe_num_data_entries) |
+++				      FIELD_PREP(PPE_DRAM_TB_NUM_ENTRY_MASK,
+++						 dram_num_entries));
+++
+++			airoha_fe_set(eth, REG_PPE_PPE_FLOW_CFG(i),
+++				      PPE_FLOW_CFG_IP4_NAPT_MASK |
+++				      PPE_FLOW_CFG_IP4_NAT_MASK |
+++				      PPE_FLOW_CFG_IP6_3T_ROUTE_MASK |
+++				      PPE_FLOW_CFG_IP6_5T_ROUTE_MASK |
+++				      PPE_FLOW_CFG_L2_BRIDGE_MASK);
+++			break;
+++		}
++ 
++ 		airoha_fe_rmw(eth, REG_PPE_BIND_RATE(i),
++ 			      PPE_BIND_RATE_L2B_BIND_MASK |
++@@ -199,9 +337,18 @@
++ 			      FIELD_PREP(PPE_BIND_RATE_L2B_BIND_MASK, 0x1e) |
++ 			      FIELD_PREP(PPE_BIND_RATE_BIND_MASK, 0x1e));
++ 
+++		airoha_fe_rmw(eth, REG_PPE_UNBIND_AGE(i),
+++			      PPE_UNBIND_AGE_MIN_PACKETS_MASK |
+++			      PPE_UNBIND_AGE_DELTA_MASK,
+++			      FIELD_PREP(PPE_UNBIND_AGE_MIN_PACKETS_MASK, 1) |
+++			      FIELD_PREP(PPE_UNBIND_AGE_DELTA_MASK, 30));
+++
++ 		airoha_fe_wr(eth, REG_PPE_HASH_SEED(i), PPE_HASH_SEED);
++ 		airoha_fe_clear(eth, REG_PPE_PPE_FLOW_CFG(i),
++ 				PPE_FLOW_CFG_IP6_6RD_MASK);
+++
+++		/* Enable PPE */
+++		airoha_fe_set(eth, REG_PPE_GLO_CFG(i), PPE_GLO_CFG_EN_MASK);
++ 	}
++ 
++ 	for (i = 0; i < ARRAY_SIZE(eth->ports); i++) {
++@@ -384,8 +531,10 @@
++ 			struct airoha_gdm_port *port;
++ 			u8 pse_port, channel, priority;
++ 
++-			if (!airoha_is_valid_gdm_dev(eth, dev))
+++			if (!airoha_is_valid_gdm_dev(eth, dev)) {
+++				dev_err(eth->dev, "Invalid GDM device during FOE prepare\n");
++ 				return -EINVAL;
+++			}
++ 
++ 			port = dev->port;
++ 			if (dsa_port >= 0 || airoha_is_lan_gdm_dev(dev))
++@@ -413,7 +562,8 @@
++ 			/* For downlink traffic consume SRAM memory for hw
++ 			 * forwarding descriptors queue.
++ 			 */
++-			if (airoha_is_lan_gdm_dev(dev))
+++			if (!airoha_is(eth, en7523) &&
+++			    airoha_is_lan_gdm_dev(dev))
++ 				val |= AIROHA_FOE_IB2_FAST_PATH;
++ 			if (dsa_port >= 0)
++ 				val |= FIELD_PREP(AIROHA_FOE_IB2_NBQ,
++@@ -550,7 +700,7 @@
++ 					 struct airoha_foe_entry *hwe)
++ {
++ 	int type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, hwe->ib1);
++-	u32 ppe_hash_mask = airoha_ppe_get_total_num_entries(ppe) - 1;
+++	u32 ppe_num_entries = airoha_ppe_get_total_num_entries(ppe);
++ 	u32 hash, hv1, hv2, hv3;
++ 
++ 	switch (type) {
++@@ -588,20 +738,35 @@
++ 	case PPE_PKT_TYPE_IPV6_6RD:
++ 	default:
++ 		WARN_ON_ONCE(1);
++-		return ppe_hash_mask;
+++		return ppe_num_entries - 1;
++ 	}
++ 
++ 	hash = (hv1 & hv2) | ((~hv1) & hv3);
++ 	hash = (hash >> 24) | ((hash & 0xffffff) << 8);
++ 	hash ^= hv1 ^ hv2 ^ hv3;
++ 	hash ^= hash >> 16;
++-	hash &= ppe_hash_mask;
+++
+++	if (airoha_is(ppe->eth, en7523)) {
+++		u32 dram_entries = ppe->eth->soc->ppe_dram_entries;
+++		u32 sram_entries = airoha_ppe_get_total_sram_num_entries(ppe);
+++
+++		/* For the EN7523, the hardware maps the main BINDs using a mask on the DRAM.
+++		 * We masked to the DRAM boundaries and adjusted sw_idx to point to the area after the SRAM.
+++		 */
+++		hash &= (dram_entries - 1);
+++		hash += sram_entries;
+++	} else {
+++		/* For EN7581/AN7583, ppe_num_entries is a power of 2,
+++		 * so the bitwise AND works perfectly across the entire table.
+++		 */
+++		hash &= (ppe_num_entries - 1);
+++	}
++ 
++ 	return hash;
++ }
++ 
++ static int airoha_ppe_foe_get_flow_stats_index(struct airoha_ppe *ppe,
++-					       u32 hash, u32 *index)
+++					       u32 sw_idx, u32 *index)
++ {
++ 	int ppe_num_stats_entries;
++ 
++@@ -609,12 +774,47 @@
++ 	if (ppe_num_stats_entries < 0)
++ 		return ppe_num_stats_entries;
++ 
++-	*index = hash >= ppe_num_stats_entries ? hash - PPE_STATS_NUM_ENTRIES
++-					       : hash;
+++	*index = sw_idx >= ppe_num_stats_entries ? sw_idx - ppe->eth->soc->ppe_stats_entries
+++					       : sw_idx;
++ 
++ 	return 0;
++ }
++ 
+++void airoha_ppe_foe_entry_get_stats(struct airoha_ppe *ppe, u32 sw_idx,
+++				    struct airoha_foe_stats64 *stats)
+++{
+++	struct airoha_eth *eth = ppe->eth;
+++	int ppe_num_stats_entries;
+++	struct airoha_npu *npu;
+++	u32 index;
+++
+++	ppe_num_stats_entries = airoha_ppe_get_total_num_stats_entries(ppe);
+++	if (ppe_num_stats_entries <= 0)
+++		return;
+++
+++	if (airoha_ppe_foe_get_flow_stats_index(ppe, sw_idx, &index))
+++		return;
+++
+++	if (index >= ppe_num_stats_entries)
+++		return;
+++
+++	rcu_read_lock();
+++
+++	npu = rcu_dereference(eth->npu);
+++	if (npu && ppe->foe_stats) {
+++		u64 packets = ppe->foe_stats[index].packets;
+++		u64 bytes = ppe->foe_stats[index].bytes;
+++		struct airoha_foe_stats npu_stats;
+++
+++		memcpy_fromio(&npu_stats, &npu->stats[index],
+++			      sizeof(*npu->stats));
+++		stats->packets = packets << 32 | npu_stats.packets;
+++		stats->bytes = bytes << 32 | npu_stats.bytes;
+++	}
+++
+++	rcu_read_unlock();
+++}
+++
++ static void airoha_ppe_foe_flow_stat_entry_reset(struct airoha_ppe *ppe,
++ 						 struct airoha_npu *npu,
++ 						 int index)
++@@ -692,27 +892,30 @@
++ }
++ 
++ static struct airoha_foe_entry *
++-airoha_ppe_foe_get_entry_locked(struct airoha_ppe *ppe, u32 hash)
+++airoha_ppe_foe_get_entry_locked(struct airoha_ppe *ppe, u32 sw_idx)
++ {
++ 	u32 sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
++ 
++ 	lockdep_assert_held(&ppe_lock);
++ 
++-	if (hash < sram_num_entries) {
++-		u32 *hwe = ppe->foe + hash * sizeof(struct airoha_foe_entry);
++-		bool ppe2 = hash >= PPE_SRAM_NUM_ENTRIES;
+++	if (sw_idx < sram_num_entries) {
+++		u32 hw_idx = airoha_ppe_sw_to_hw_idx(ppe, sw_idx);
+++		u32 *hwe = ppe->foe + sw_idx * sizeof(struct airoha_foe_entry);
+++		bool ppe2 = sw_idx >= ppe->eth->soc->ppe_sram_entries;
++ 		struct airoha_eth *eth = ppe->eth;
++ 		u32 val;
++ 		int i;
++ 
++ 		airoha_fe_wr(ppe->eth, REG_PPE_RAM_CTRL(ppe2),
++-			     FIELD_PREP(PPE_SRAM_CTRL_ENTRY_MASK, hash) |
+++			     FIELD_PREP(PPE_SRAM_CTRL_ENTRY_MASK, hw_idx) |
++ 			     PPE_SRAM_CTRL_REQ_MASK);
++ 		if (read_poll_timeout_atomic(airoha_fe_rr, val,
++ 					     val & PPE_SRAM_CTRL_ACK_MASK,
++ 					     10, 100, false, eth,
++-					     REG_PPE_RAM_CTRL(ppe2)))
+++					     REG_PPE_RAM_CTRL(ppe2))) {
+++			dev_err(eth->dev, "Timeout reading PPE SRAM entry for hash %u\n", hw_idx);
++ 			return NULL;
+++		}
++ 
++ 		for (i = 0; i < sizeof(struct airoha_foe_entry) / sizeof(*hwe);
++ 		     i++)
++@@ -720,7 +923,7 @@
++ 					      REG_PPE_RAM_ENTRY(ppe2, i));
++ 	}
++ 
++-	return ppe->foe + hash * sizeof(struct airoha_foe_entry);
+++	return ppe->foe + sw_idx * sizeof(struct airoha_foe_entry);
++ }
++ 
++ struct airoha_foe_entry *airoha_ppe_foe_get_entry(struct airoha_ppe *ppe,
++@@ -752,33 +955,38 @@
++ 	return !memcmp(&e->data.d, &hwe->d, len - sizeof(hwe->ib1));
++ }
++ 
++-static int airoha_ppe_foe_commit_sram_entry(struct airoha_ppe *ppe, u32 hash)
+++static int airoha_ppe_foe_commit_sram_entry(struct airoha_ppe *ppe, u32 sw_idx)
++ {
++-	struct airoha_foe_entry *hwe = ppe->foe + hash * sizeof(*hwe);
++-	bool ppe2 = hash >= PPE_SRAM_NUM_ENTRIES;
+++	struct airoha_foe_entry *hwe = ppe->foe + sw_idx * sizeof(*hwe);
+++	bool ppe2 = sw_idx >= ppe->eth->soc->ppe_sram_entries;
+++	u32 hw_idx = airoha_ppe_sw_to_hw_idx(ppe, sw_idx);
++ 	u32 *ptr = (u32 *)hwe, val;
++-	int i;
+++	int i, err;
++ 
++ 	for (i = 0; i < sizeof(*hwe) / sizeof(*ptr); i++)
++ 		airoha_fe_wr(ppe->eth, REG_PPE_RAM_ENTRY(ppe2, i), ptr[i]);
++ 
++ 	wmb();
++ 	airoha_fe_wr(ppe->eth, REG_PPE_RAM_CTRL(ppe2),
++-		     FIELD_PREP(PPE_SRAM_CTRL_ENTRY_MASK, hash) |
+++		     FIELD_PREP(PPE_SRAM_CTRL_ENTRY_MASK, hw_idx) |
++ 		     PPE_SRAM_CTRL_WR_MASK | PPE_SRAM_CTRL_REQ_MASK);
++ 
++-	return read_poll_timeout_atomic(airoha_fe_rr, val,
+++	err = read_poll_timeout_atomic(airoha_fe_rr, val,
++ 					val & PPE_SRAM_CTRL_ACK_MASK,
++ 					10, 100, false, ppe->eth,
++ 					REG_PPE_RAM_CTRL(ppe2));
+++	if (err)
+++		dev_err(ppe->eth->dev, "Timeout committing SRAM entry hash %u\n", hw_idx);
+++
+++	return err;
++ }
++ 
++ static int airoha_ppe_foe_commit_entry(struct airoha_ppe *ppe,
++ 				       struct airoha_foe_entry *e,
++-				       u32 hash, bool rx_wlan)
+++				       u32 sw_idx, bool rx_wlan)
++ {
++ 	u32 sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
++-	struct airoha_foe_entry *hwe = ppe->foe + hash * sizeof(*hwe);
+++	struct airoha_foe_entry *hwe = ppe->foe + sw_idx * sizeof(*hwe);
++ 	u32 ts = airoha_ppe_get_timestamp(ppe);
++ 	struct airoha_eth *eth = ppe->eth;
++ 	struct airoha_npu *npu;
++@@ -794,17 +1002,20 @@
++ 	rcu_read_lock();
++ 
++ 	npu = rcu_dereference(eth->npu);
++-	if (!npu) {
++-		err = -ENODEV;
++-		goto unlock;
++-	}
++-
++-	if (!rx_wlan)
++-		airoha_ppe_foe_flow_stats_update(ppe, npu, hwe, hash);
+++	if (!rx_wlan && npu)
+++		airoha_ppe_foe_flow_stats_update(ppe, npu, hwe, sw_idx);
+++	else if (!npu)
+++		dev_dbg(eth->dev, "NPU not attached, skipping FOE stats setup for entry %u\n",
+++			sw_idx);
+++
+++	/* FOE programming must not depend on the optional NPU/stats path.
+++	 * EN7523 systems can run with no attached NPU; in that case DRAM entries
+++	 * are already written above through the coherent FOE table, while SRAM
+++	 * entries still need the explicit SRAM_CTRL write below.
+++	 */
+++	if (sw_idx < sram_num_entries)
+++		err = airoha_ppe_foe_commit_sram_entry(ppe, sw_idx);
++ 
++-	if (hash < sram_num_entries)
++-		err = airoha_ppe_foe_commit_sram_entry(ppe, hash);
++-unlock:
++ 	rcu_read_unlock();
++ 
++ 	return err;
++@@ -859,24 +1070,28 @@
++ static int
++ airoha_ppe_foe_commit_subflow_entry(struct airoha_ppe *ppe,
++ 				    struct airoha_flow_table_entry *e,
++-				    u32 hash, bool rx_wlan)
+++				    u32 sw_idx, bool rx_wlan)
++ {
++ 	u32 mask = AIROHA_FOE_IB1_BIND_PACKET_TYPE | AIROHA_FOE_IB1_BIND_UDP;
++ 	struct airoha_foe_entry *hwe_p, hwe;
++ 	struct airoha_flow_table_entry *f;
++ 	int type;
++ 
++-	hwe_p = airoha_ppe_foe_get_entry_locked(ppe, hash);
++-	if (!hwe_p)
+++	hwe_p = airoha_ppe_foe_get_entry_locked(ppe, sw_idx);
+++	if (!hwe_p) {
+++		dev_err(ppe->eth->dev, "Failed to get locked entry for subflow commit (hash: %u)\n", sw_idx);
++ 		return -EINVAL;
+++	}
++ 
++ 	f = kzalloc(sizeof(*f), GFP_ATOMIC);
++-	if (!f)
+++	if (!f) {
+++		dev_err(ppe->eth->dev, "OOM in subflow commit\n");
++ 		return -ENOMEM;
+++	}
++ 
++ 	hlist_add_head(&f->l2_subflow_node, &e->l2_flows);
++ 	f->type = FLOW_TYPE_L2_SUBFLOW;
++-	f->hash = hash;
+++	f->hash = sw_idx;
++ 
++ 	memcpy(&hwe, hwe_p, sizeof(*hwe_p));
++ 	hwe.ib1 = (hwe.ib1 & mask) | (e->data.ib1 & ~mask);
++@@ -885,9 +1100,6 @@
++ 	if (type >= PPE_PKT_TYPE_IPV6_ROUTE_3T) {
++ 		memcpy(&hwe.ipv6.l2, &e->data.bridge.l2, sizeof(hwe.ipv6.l2));
++ 		hwe.ipv6.ib2 = e->data.bridge.ib2;
++-		/* setting smac_id to 0xf instruct the hw to keep original
++-		 * source mac address
++-		 */
++ 		hwe.ipv6.l2.src_mac_hi = FIELD_PREP(AIROHA_FOE_MAC_SMAC_ID,
++ 						    0xf);
++ 	} else {
++@@ -900,14 +1112,344 @@
++ 	}
++ 
++ 	hwe.bridge.data = e->data.bridge.data;
++-	airoha_ppe_foe_commit_entry(ppe, &hwe, hash, rx_wlan);
+++	airoha_ppe_foe_commit_entry(ppe, &hwe, sw_idx, rx_wlan);
++ 
++ 	return 0;
++ }
++ 
+++enum airoha_ppe_tuple_family {
+++	AIROHA_PPE_TUPLE_IPV4,
+++	AIROHA_PPE_TUPLE_IPV6,
+++};
+++
+++struct airoha_ppe_skb_tuple {
+++	enum airoha_ppe_tuple_family family;
+++	u8 l4proto;
+++	bool has_ports;
+++
+++	union {
+++		struct {
+++			__be32 src;
+++			__be32 dst;
+++		} v4;
+++		struct {
+++			struct in6_addr src;
+++			struct in6_addr dst;
+++		} v6;
+++	};
+++
+++	u16 src_port;
+++	u16 dst_port;
+++};
+++
+++static bool
+++airoha_ppe_skb_read_ports(struct sk_buff *skb, unsigned int off, u8 l4proto,
+++			  struct airoha_ppe_skb_tuple *tuple)
+++{
+++	struct udphdr _uh, *uh;
+++	struct tcphdr _th, *th;
+++
+++	tuple->has_ports = false;
+++
+++	switch (l4proto) {
+++	case IPPROTO_TCP:
+++		th = skb_header_pointer(skb, off, sizeof(_th), &_th);
+++		if (!th)
+++			return false;
+++
+++		tuple->src_port = be16_to_cpu(th->source);
+++		tuple->dst_port = be16_to_cpu(th->dest);
+++		break;
+++	case IPPROTO_UDP:
+++		uh = skb_header_pointer(skb, off, sizeof(_uh), &_uh);
+++		if (!uh)
+++			return false;
+++
+++		tuple->src_port = be16_to_cpu(uh->source);
+++		tuple->dst_port = be16_to_cpu(uh->dest);
+++		break;
+++	default:
+++		return false;
+++	}
+++
+++	tuple->has_ports = true;
+++	return true;
+++}
+++
+++static bool
+++airoha_ppe_skb_read_ipv4_tuple_at(struct sk_buff *skb, unsigned int off,
+++				  struct airoha_ppe_skb_tuple *tuple)
+++{
+++	struct iphdr _iph, *iph;
+++	unsigned int l4_off;
+++	u16 tot_len;
+++
+++	if (off + sizeof(_iph) > skb->len)
+++		return false;
+++
+++	iph = skb_header_pointer(skb, off, sizeof(_iph), &_iph);
+++	if (!iph || iph->version != 4 || iph->ihl < 5)
+++		return false;
+++
+++	if (iph->protocol != IPPROTO_TCP && iph->protocol != IPPROTO_UDP)
+++		return false;
+++
+++	tot_len = ntohs(iph->tot_len);
+++	if (tot_len < iph->ihl * 4 || off + tot_len > skb->len)
+++		return false;
+++
+++	tuple->family = AIROHA_PPE_TUPLE_IPV4;
+++	tuple->l4proto = iph->protocol;
+++	tuple->v4.src = iph->saddr;
+++	tuple->v4.dst = iph->daddr;
+++
+++	l4_off = off + iph->ihl * 4;
+++	return airoha_ppe_skb_read_ports(skb, l4_off, iph->protocol, tuple);
+++}
+++
+++static bool
+++airoha_ppe_skb_read_ipv6_tuple_at(struct sk_buff *skb, unsigned int off,
+++				  struct airoha_ppe_skb_tuple *tuple)
+++{
+++	struct ipv6_opt_hdr _opth, *opth;
+++	struct ip_auth_hdr _authh, *authh;
+++	struct frag_hdr _fragh, *fragh;
+++	struct ipv6hdr _ip6h, *ip6h;
+++	unsigned int l4_off, hdr_len;
+++	u8 nexthdr;
+++	int i;
+++
+++	if (off + sizeof(_ip6h) > skb->len)
+++		return false;
+++
+++	ip6h = skb_header_pointer(skb, off, sizeof(_ip6h), &_ip6h);
+++	if (!ip6h || ip6h->version != 6)
+++		return false;
+++
+++	/* payload_len can be zero for jumbograms. */
+++	if (ip6h->payload_len &&
+++	    off + sizeof(*ip6h) + ntohs(ip6h->payload_len) > skb->len)
+++		return false;
+++
+++	nexthdr = ip6h->nexthdr;
+++	l4_off = off + sizeof(*ip6h);
+++
+++	/* Traverse a bounded number of IPv6 extension headers. */
+++	for (i = 0; i < 8; i++) {
+++		switch (nexthdr) {
+++		case NEXTHDR_HOP:
+++		case NEXTHDR_ROUTING:
+++		case NEXTHDR_DEST:
+++			opth = skb_header_pointer(skb, l4_off,
+++						 sizeof(_opth), &_opth);
+++			if (!opth)
+++				return false;
+++
+++			hdr_len = ipv6_optlen(opth);
+++			if (!hdr_len || l4_off + hdr_len > skb->len)
+++				return false;
+++
+++			nexthdr = opth->nexthdr;
+++			l4_off += hdr_len;
+++			continue;
+++		case NEXTHDR_FRAGMENT:
+++			fragh = skb_header_pointer(skb, l4_off,
+++						  sizeof(_fragh), &_fragh);
+++			if (!fragh)
+++				return false;
+++
+++			/* Only the first fragment contains the L4 header. */
+++			if (ntohs(fragh->frag_off) & 0xfff8)
+++				return false;
+++
+++			nexthdr = fragh->nexthdr;
+++			l4_off += sizeof(*fragh);
+++			continue;
+++		case NEXTHDR_AUTH:
+++			authh = skb_header_pointer(skb, l4_off,
+++						  sizeof(_authh), &_authh);
+++			if (!authh)
+++				return false;
+++
+++			hdr_len = (authh->hdrlen + 2) << 2;
+++			if (!hdr_len || l4_off + hdr_len > skb->len)
+++				return false;
+++
+++			nexthdr = authh->nexthdr;
+++			l4_off += hdr_len;
+++			continue;
+++		case NEXTHDR_NONE:
+++		case NEXTHDR_ESP:
+++			return false;
+++		default:
+++			goto l4;
+++		}
+++	}
+++
+++	return false;
+++
+++l4:
+++	if (nexthdr != IPPROTO_TCP && nexthdr != IPPROTO_UDP)
+++		return false;
+++
+++	tuple->family = AIROHA_PPE_TUPLE_IPV6;
+++	tuple->l4proto = nexthdr;
+++	tuple->v6.src = ip6h->saddr;
+++	tuple->v6.dst = ip6h->daddr;
+++
+++	return airoha_ppe_skb_read_ports(skb, l4_off, nexthdr, tuple);
+++}
+++
+++static bool
+++airoha_ppe_skb_find_tuple(struct sk_buff *skb,
+++			  struct airoha_ppe_skb_tuple *tuple)
+++{
+++	static const unsigned int fixed_offsets[] = {
+++		0,
+++		ETH_HLEN,
+++		ETH_HLEN + VLAN_HLEN,
+++		ETH_HLEN + 2 * VLAN_HLEN,
+++	};
+++	unsigned int i, off, max_scan;
+++
+++	/* skb->protocol is not reliable at this point on EN7523. */
+++	for (i = 0; i < ARRAY_SIZE(fixed_offsets); i++) {
+++		off = fixed_offsets[i];
+++		if (airoha_ppe_skb_read_ipv4_tuple_at(skb, off, tuple) ||
+++		    airoha_ppe_skb_read_ipv6_tuple_at(skb, off, tuple))
+++			return true;
+++	}
+++
+++	off = skb_network_offset(skb);
+++	if (off < skb->len &&
+++	    (airoha_ppe_skb_read_ipv4_tuple_at(skb, off, tuple) ||
+++	     airoha_ppe_skb_read_ipv6_tuple_at(skb, off, tuple)))
+++		return true;
+++
+++	/* The packet can still carry a switch/special tag before L3. */
+++	max_scan = min_t(unsigned int, skb->len, 96);
+++	for (off = 0; off < max_scan; off++) {
+++		if (airoha_ppe_skb_read_ipv4_tuple_at(skb, off, tuple) ||
+++		    airoha_ppe_skb_read_ipv6_tuple_at(skb, off, tuple))
+++			return true;
+++	}
+++
+++	return false;
+++}
+++
+++static bool
+++airoha_ppe_skb_tuple_is_candidate(const struct airoha_ppe_skb_tuple *tuple)
+++{
+++	switch (tuple->family) {
+++	case AIROHA_PPE_TUPLE_IPV4:
+++		return !ipv4_is_multicast(tuple->v4.dst) &&
+++		       !ipv4_is_lbcast(tuple->v4.dst) &&
+++		       !ipv4_is_zeronet(tuple->v4.dst);
+++	case AIROHA_PPE_TUPLE_IPV6:
+++		return !ipv6_addr_any(&tuple->v6.dst) &&
+++		       !ipv6_addr_is_multicast(&tuple->v6.dst) &&
+++		       !(ipv6_addr_type(&tuple->v6.dst) & IPV6_ADDR_LINKLOCAL);
+++	default:
+++		return false;
+++	}
+++}
+++
+++static bool
+++airoha_ppe_ipv4_tuple_match(const struct airoha_foe_ipv4_tuple *foe,
+++			    const struct airoha_ppe_skb_tuple *skb,
+++			    bool with_ports)
+++{
+++	if (skb->family != AIROHA_PPE_TUPLE_IPV4)
+++		return false;
+++
+++	if (foe->src_ip != be32_to_cpu(skb->v4.src) ||
+++	    foe->dest_ip != be32_to_cpu(skb->v4.dst))
+++		return false;
+++
+++	if (!with_ports)
+++		return true;
+++
+++	return skb->has_ports && foe->src_port == skb->src_port &&
+++	       foe->dest_port == skb->dst_port;
+++}
+++
+++static bool
+++airoha_ppe_ipv6_tuple_match(const struct airoha_foe_ipv6 *foe,
+++			    const struct airoha_ppe_skb_tuple *skb,
+++			    bool with_ports)
+++{
+++	u32 src[IPV6_ADDR_WORDS], dst[IPV6_ADDR_WORDS];
+++
+++	if (skb->family != AIROHA_PPE_TUPLE_IPV6)
+++		return false;
+++
+++	ipv6_addr_be32_to_cpu(src, skb->v6.src.s6_addr32);
+++	ipv6_addr_be32_to_cpu(dst, skb->v6.dst.s6_addr32);
+++
+++	if (memcmp(foe->src_ip, src, sizeof(src)) ||
+++	    memcmp(foe->dest_ip, dst, sizeof(dst)))
+++		return false;
+++
+++	if (!with_ports)
+++		return true;
+++
+++	return skb->has_ports && foe->src_port == skb->src_port &&
+++	       foe->dest_port == skb->dst_port;
+++}
+++
+++static bool
+++airoha_ppe_foe_entry_match_skb_tuple(struct airoha_flow_table_entry *e,
+++				     const struct airoha_ppe_skb_tuple *skb)
+++{
+++	u32 type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, e->data.ib1);
+++	u8 l4proto = e->data.ib1 & AIROHA_FOE_IB1_BIND_UDP ?
+++		     IPPROTO_UDP : IPPROTO_TCP;
+++
+++	if (skb->l4proto != l4proto)
+++		return false;
+++
+++	switch (type) {
+++	case PPE_PKT_TYPE_IPV4_ROUTE:
+++		return airoha_ppe_ipv4_tuple_match(&e->data.ipv4.orig_tuple,
+++						    skb, false);
+++	case PPE_PKT_TYPE_IPV4_HNAPT:
+++		return airoha_ppe_ipv4_tuple_match(&e->data.ipv4.orig_tuple,
+++						    skb, true) ||
+++		       airoha_ppe_ipv4_tuple_match(&e->data.ipv4.new_tuple,
+++						    skb, true);
+++	case PPE_PKT_TYPE_IPV6_ROUTE_3T:
+++		return airoha_ppe_ipv6_tuple_match(&e->data.ipv6, skb, false);
+++	case PPE_PKT_TYPE_IPV6_ROUTE_5T:
+++		return airoha_ppe_ipv6_tuple_match(&e->data.ipv6, skb, true);
+++	default:
+++		return false;
+++	}
+++}
+++
+++static struct airoha_flow_table_entry *
+++airoha_ppe_find_pending_flow_by_skb(struct airoha_ppe *ppe, struct sk_buff *skb)
+++{
+++	struct airoha_ppe_skb_tuple tuple;
+++	struct airoha_flow_table_entry *e;
+++
+++	if (!airoha_ppe_skb_find_tuple(skb, &tuple) ||
+++	    !airoha_ppe_skb_tuple_is_candidate(&tuple))
+++		return NULL;
+++
+++	hlist_for_each_entry(e, &ppe->pending_flows, list) {
+++		if (e->type != FLOW_TYPE_L4 || e->hash != 0xffff)
+++			continue;
+++
+++		if (airoha_ppe_foe_entry_match_skb_tuple(e, &tuple))
+++			return e;
+++	}
+++
+++	return NULL;
+++}
+++
++ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
++ 					struct sk_buff *skb,
++-					u32 hash, bool rx_wlan)
+++					u32 sw_idx, bool rx_wlan)
++ {
++ 	struct airoha_flow_table_entry *e;
++ 	struct airoha_foe_bridge br = {};
++@@ -918,7 +1460,7 @@
++ 
++ 	spin_lock_bh(&ppe_lock);
++ 
++-	hwe = airoha_ppe_foe_get_entry_locked(ppe, hash);
+++	hwe = airoha_ppe_foe_get_entry_locked(ppe, sw_idx);
++ 	if (!hwe)
++ 		goto unlock;
++ 
++@@ -926,6 +1468,26 @@
++ 	if (state == AIROHA_FOE_STATE_BIND)
++ 		goto unlock;
++ 
+++	if (state == AIROHA_FOE_STATE_INVALID) {
+++		if (airoha_is(ppe->eth, en7523)) {
+++			e = airoha_ppe_find_pending_flow_by_skb(ppe, skb);
+++			if (e) {
+++				int err;
+++
+++				err = airoha_ppe_foe_commit_entry(ppe, &e->data,
+++								  sw_idx, rx_wlan);
+++				if (!err) {
+++					hlist_del_init(&e->list);
+++					hlist_add_head(&e->list,
+++						       &ppe->foe_flow[sw_idx]);
+++					e->hash = sw_idx;
+++				}
+++			}
+++		}
+++
+++		goto unlock;
+++	}
+++
++ 	index = airoha_ppe_foe_get_entry_hash(ppe, hwe);
++ 	hlist_for_each_entry_safe(e, n, &ppe->foe_flow[index], list) {
++ 		if (e->type == FLOW_TYPE_L2_SUBFLOW) {
++@@ -940,9 +1502,9 @@
++ 		if (!airoha_ppe_foe_compare_entry(e, hwe))
++ 			continue;
++ 
++-		airoha_ppe_foe_commit_entry(ppe, &e->data, hash, rx_wlan);
+++		airoha_ppe_foe_commit_entry(ppe, &e->data, sw_idx, rx_wlan);
++ 		commit_done = true;
++-		e->hash = hash;
+++		e->hash = sw_idx;
++ 	}
++ 
++ 	if (commit_done)
++@@ -952,7 +1514,7 @@
++ 	e = rhashtable_lookup_fast(&ppe->l2_flows, &br,
++ 				   airoha_l2_flow_table_params);
++ 	if (e)
++-		airoha_ppe_foe_commit_subflow_entry(ppe, e, hash, rx_wlan);
+++		airoha_ppe_foe_commit_subflow_entry(ppe, e, sw_idx, rx_wlan);
++ unlock:
++ 	spin_unlock_bh(&ppe_lock);
++ }
++@@ -969,8 +1531,10 @@
++ 	if (!prev)
++ 		return 0;
++ 
++-	if (IS_ERR(prev))
+++	if (IS_ERR(prev)) {
+++		dev_err(ppe->eth->dev, "Error inserting L2 flow to rhashtable: %ld\n", PTR_ERR(prev));
++ 		return PTR_ERR(prev);
+++	}
++ 
++ 	return rhashtable_replace_fast(&ppe->l2_flows, &prev->l2_node,
++ 				       &e->l2_node,
++@@ -991,7 +1555,10 @@
++ 	e->hash = 0xffff;
++ 
++ 	spin_lock_bh(&ppe_lock);
++-	hlist_add_head(&e->list, &ppe->foe_flow[hash]);
+++	if (airoha_is(ppe->eth, en7523))
+++		hlist_add_head(&e->list, &ppe->pending_flows);
+++	else
+++		hlist_add_head(&e->list, &ppe->foe_flow[hash]);
++ 	spin_unlock_bh(&ppe_lock);
++ 
++ 	return 0;
++@@ -1201,13 +1768,17 @@
++ 	}
++ 
++ 	if (!is_valid_ether_addr(data.eth.h_source) ||
++-	    !is_valid_ether_addr(data.eth.h_dest))
+++	    !is_valid_ether_addr(data.eth.h_dest)) {
+++		dev_err(eth->dev, "Invalid ether addr on flow replace\n");
++ 		return -EINVAL;
+++	}
++ 
++ 	err = airoha_ppe_foe_entry_prepare(eth, &hwe, odev, offload_type,
++ 					   &data, l4proto, dsfield);
++-	if (err)
+++	if (err) {
+++		dev_err(eth->dev, "Failed to prepare FOE entry (err: %d)\n", err);
++ 		return err;
+++	}
++ 
++ 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PORTS)) {
++ 		struct flow_match_ports ports;
++@@ -1263,8 +1834,10 @@
++ 			return -EOPNOTSUPP;
++ 		}
++ 
++-		if (err)
+++		if (err) {
+++			dev_err(eth->dev, "Failed to mangle flow (err: %d)\n", err);
++ 			return err;
+++		}
++ 	}
++ 
++ 	if (addr_type == FLOW_DISSECTOR_KEY_IPV4_ADDRS) {
++@@ -1274,20 +1847,26 @@
++ 	}
++ 
++ 	e = kzalloc(sizeof(*e), GFP_KERNEL);
++-	if (!e)
+++	if (!e) {
+++		dev_err(eth->dev, "OOM allocating flow table entry\n");
++ 		return -ENOMEM;
+++	}
++ 
++ 	e->cookie = f->cookie;
++ 	memcpy(&e->data, &hwe, sizeof(e->data));
++ 
++ 	err = airoha_ppe_foe_flow_commit_entry(eth->ppe, e);
++-	if (err)
+++	if (err) {
+++		dev_err(eth->dev, "Failed to commit PPE flow entry (err: %d)\n", err);
++ 		goto free_entry;
+++	}
++ 
++ 	err = rhashtable_insert_fast(&eth->flow_table, &e->node,
++ 				     airoha_flow_table_params);
++-	if (err < 0)
+++	if (err < 0) {
+++		dev_err(eth->dev, "Failed to insert into rhashtable (err: %d)\n", err);
++ 		goto remove_foe_entry;
+++	}
++ 
++ 	return 0;
++ 
++@@ -1317,41 +1896,6 @@
++ 	return 0;
++ }
++ 
++-void airoha_ppe_foe_entry_get_stats(struct airoha_ppe *ppe, u32 hash,
++-				    struct airoha_foe_stats64 *stats)
++-{
++-	struct airoha_eth *eth = ppe->eth;
++-	int ppe_num_stats_entries;
++-	struct airoha_npu *npu;
++-	u32 index;
++-
++-	ppe_num_stats_entries = airoha_ppe_get_total_num_stats_entries(ppe);
++-	if (ppe_num_stats_entries < 0)
++-		return;
++-
++-	if (airoha_ppe_foe_get_flow_stats_index(ppe, hash, &index))
++-		return;
++-
++-	if (index >= ppe_num_stats_entries)
++-		return;
++-
++-	rcu_read_lock();
++-
++-	npu = rcu_dereference(eth->npu);
++-	if (npu) {
++-		u64 packets = ppe->foe_stats[index].packets;
++-		u64 bytes = ppe->foe_stats[index].bytes;
++-		struct airoha_foe_stats npu_stats;
++-
++-		memcpy_fromio(&npu_stats, &npu->stats[index],
++-			      sizeof(*npu->stats));
++-		stats->packets = packets << 32 | npu_stats.packets;
++-		stats->bytes = bytes << 32 | npu_stats.bytes;
++-	}
++-
++-	rcu_read_unlock();
++-}
++-
++ static int airoha_ppe_flow_offload_stats(struct airoha_eth *eth,
++ 					 struct flow_cls_offload *f)
++ {
++@@ -1418,10 +1962,14 @@
++ 	struct airoha_npu *npu = airoha_npu_get(eth->dev);
++ 
++ 	if (IS_ERR(npu)) {
+++		dev_info(eth->dev, "Requesting airoha-npu module\n");
++ 		request_module("airoha-npu");
++ 		npu = airoha_npu_get(eth->dev);
++ 	}
++ 
+++	if (IS_ERR(npu))
+++		dev_err(eth->dev, "Failed to get NPU module\n");
+++
++ 	return npu;
++ }
++ 
++@@ -1434,16 +1982,23 @@
++ 	 * during the device probe we can just check the configured value
++ 	 * is not 0 here.
++ 	 */
+++	dev_info(eth->dev, "Waiting for NPU init on PPE 0\n");
++ 	err = read_poll_timeout(airoha_fe_rr, val, val, USEC_PER_MSEC,
++ 				100 * USEC_PER_MSEC, false, eth,
++ 				REG_PPE_PPE_FLOW_CFG(0));
++-	if (err)
+++	if (err) {
+++		dev_err(eth->dev, "Timeout waiting for NPU initialization on PPE 0\n");
++ 		return err;
+++	}
++ 
++-	if (airoha_ppe_is_enabled(eth, 1))
+++	if (airoha_ppe_is_enabled(eth, 1)) {
+++		dev_info(eth->dev, "Waiting for NPU init on PPE 1\n");
++ 		err = read_poll_timeout(airoha_fe_rr, val, val, USEC_PER_MSEC,
++ 					100 * USEC_PER_MSEC, false, eth,
++ 					REG_PPE_PPE_FLOW_CFG(1));
+++		if (err)
+++			dev_err(eth->dev, "Timeout waiting for NPU initialization on PPE 1\n");
+++	}
++ 
++ 	return err;
++ }
++@@ -1454,24 +2009,30 @@
++ 	struct airoha_ppe *ppe = eth->ppe;
++ 	int err, ppe_num_stats_entries;
++ 
+++	dev_info(eth->dev, "Setting up PPE offload\n");
++ 	if (IS_ERR(npu))
++ 		return PTR_ERR(npu);
++ 
++ 	err = npu->ops.ppe_init(npu);
++-	if (err)
++-		goto error_npu_put;
++-
++-	/* Wait for NPU PPE configuration to complete */
++-	err = airoha_ppe_wait_for_npu_init(eth);
++-	if (err)
+++	if (err && err != -EOPNOTSUPP) {
+++		dev_err(eth->dev, "NPU PPE init failed (err: %d)\n", err);
++ 		goto error_npu_put;
+++	}
++ 
++-	ppe_num_stats_entries = airoha_ppe_get_total_num_stats_entries(ppe);
++-	if (ppe_num_stats_entries > 0) {
++-		err = npu->ops.ppe_init_stats(npu, ppe->foe_stats_dma,
++-					      ppe_num_stats_entries);
+++	if (err != -EOPNOTSUPP) {
+++		err = airoha_ppe_wait_for_npu_init(eth);
++ 		if (err)
++ 			goto error_npu_put;
+++
+++		ppe_num_stats_entries = airoha_ppe_get_total_num_stats_entries(ppe);
+++		if (ppe_num_stats_entries > 0) {
+++			err = npu->ops.ppe_init_stats(npu, ppe->foe_stats_dma,
+++						      ppe_num_stats_entries);
+++			if (err) {
+++				dev_err(eth->dev, "NPU PPE stats init failed (err: %d)\n", err);
+++				goto error_npu_put;
+++			}
+++		}
++ 	}
++ 
++ 	airoha_ppe_hw_init(ppe);
++@@ -1480,6 +2041,7 @@
++ 	rcu_assign_pointer(eth->npu, npu);
++ 	synchronize_rcu();
++ 
+++	dev_info(eth->dev, "PPE offload setup completed successfully\n");
++ 	return 0;
++ 
++ error_npu_put:
++@@ -1503,8 +2065,10 @@
++ 
++ 	mutex_lock(&flow_offload_mutex);
++ 
++-	if (!eth->npu)
+++	if (!eth->npu) {
+++		dev_info(eth->dev, "NPU not attached, setting up offload\n");
++ 		err = airoha_ppe_offload_setup(eth);
+++	}
++ 	if (!err)
++ 		err = airoha_ppe_flow_offload_cmd(eth, type_data);
++ 
++@@ -1517,19 +2081,19 @@
++ 			  u16 hash, bool rx_wlan)
++ {
++ 	struct airoha_ppe *ppe = dev->priv;
++-	u32 ppe_hash_mask = airoha_ppe_get_total_num_entries(ppe) - 1;
+++	u32 sw_idx;
++ 	u16 now, diff;
++ 
++-	if (hash > ppe_hash_mask)
+++	if (airoha_ppe_hw_to_sw_idx(ppe, hash, &sw_idx))
++ 		return;
++ 
++ 	now = (u16)jiffies;
++-	diff = now - ppe->foe_check_time[hash];
+++	diff = now - ppe->foe_check_time[sw_idx];
++ 	if (diff < HZ / 10)
++ 		return;
++ 
++-	ppe->foe_check_time[hash] = now;
++-	airoha_ppe_foe_insert_entry(ppe, skb, hash, rx_wlan);
+++	ppe->foe_check_time[sw_idx] = now;
+++	airoha_ppe_foe_insert_entry(ppe, skb, sw_idx, rx_wlan);
++ }
++ 
++ void airoha_ppe_init_upd_mem(struct airoha_gdm_dev *dev, const u8 *addr)
++@@ -1538,6 +2102,8 @@
++ 	struct airoha_eth *eth = dev->eth;
++ 	u32 val;
++ 
+++	dev_info(eth->dev, "Initializing UPD mem for port id %d\n", port->id);
+++
++ 	val = (addr[2] << 24) | (addr[3] << 16) | (addr[4] << 8) | addr[5];
++ 	airoha_fe_wr(eth, REG_UPDMEM_DATA(0), val);
++ 	airoha_fe_wr(eth, REG_UPDMEM_CTRL(0),
++@@ -1576,8 +2142,10 @@
++ 	}
++ 
++ 	eth = platform_get_drvdata(pdev);
++-	if (!eth)
+++	if (!eth) {
+++		dev_err(dev, "failed to get platform drvdata for airoha_eth\n");
++ 		goto error_module_put;
+++	}
++ 
++ 	if (!device_link_add(dev, &pdev->dev, DL_FLAG_AUTOREMOVE_SUPPLIER)) {
++ 		dev_err(&pdev->dev,
++@@ -1586,6 +2154,7 @@
++ 		goto error_module_put;
++ 	}
++ 
+++	dev_info(dev, "Successfully retrieved PPE device\n");
++ 	return &eth->ppe->dev;
++ 
++ error_module_put:
++@@ -1613,28 +2182,36 @@
++ 	u32 ppe_num_entries;
++ 	struct airoha_ppe *ppe;
++ 
+++	dev_info(eth->dev, "Starting PPE Initialization\n");
++ 	ppe = devm_kzalloc(eth->dev, sizeof(*ppe), GFP_KERNEL);
++-	if (!ppe)
+++	if (!ppe) {
+++		dev_err(eth->dev, "OOM allocating struct airoha_ppe\n");
++ 		return -ENOMEM;
+++	}
++ 
++ 	ppe->dev.ops.setup_tc_block_cb = airoha_ppe_setup_tc_block_cb;
++ 	ppe->dev.ops.check_skb = airoha_ppe_check_skb;
++ 	ppe->dev.priv = ppe;
++ 	ppe->eth = eth;
+++	INIT_HLIST_HEAD(&ppe->pending_flows);
++ 	eth->ppe = ppe;
++ 
++ 	ppe_num_entries = airoha_ppe_get_total_num_entries(ppe);
++ 	foe_size = ppe_num_entries * sizeof(struct airoha_foe_entry);
++ 	ppe->foe = dmam_alloc_coherent(eth->dev, foe_size, &ppe->foe_dma,
++ 				       GFP_KERNEL);
++-	if (!ppe->foe)
+++	if (!ppe->foe) {
+++		dev_err(eth->dev, "Failed to allocate DMA coherent memory for FOE entries (%d bytes)\n", foe_size);
++ 		return -ENOMEM;
+++	}
++ 
++ 	ppe->foe_flow = devm_kzalloc(eth->dev,
++ 				     ppe_num_entries * sizeof(*ppe->foe_flow),
++ 				     GFP_KERNEL);
++-	if (!ppe->foe_flow)
+++	if (!ppe->foe_flow) {
+++		dev_err(eth->dev, "OOM allocating FOE flows array\n");
++ 		return -ENOMEM;
+++	}
++ 
++ 	ppe_num_stats_entries = airoha_ppe_get_total_num_stats_entries(ppe);
++ 	if (ppe_num_stats_entries > 0) {
++@@ -1642,32 +2219,44 @@
++ 		ppe->foe_stats = dmam_alloc_coherent(eth->dev, foe_size,
++ 						     &ppe->foe_stats_dma,
++ 						     GFP_KERNEL);
++-		if (!ppe->foe_stats)
+++		if (!ppe->foe_stats) {
+++			dev_err(eth->dev, "Failed to allocate DMA coherent memory for FOE stats\n");
++ 			return -ENOMEM;
+++		}
++ 	}
++ 
++-	ppe->foe_check_time = devm_kzalloc(eth->dev,
++-					   ppe_num_entries * sizeof(*ppe->foe_check_time),
++-					   GFP_KERNEL);
++-	if (!ppe->foe_check_time)
+++	ppe->foe_check_time = devm_kcalloc(eth->dev, ppe_num_entries,
+++					   sizeof(*ppe->foe_check_time), GFP_KERNEL);
+++	if (!ppe->foe_check_time) {
+++		dev_err(eth->dev, "OOM allocating FOE check time array\n");
++ 		return -ENOMEM;
+++	}
++ 
++ 	err = airoha_ppe_flush_sram_entries(ppe);
++-	if (err)
+++	if (err) {
+++		dev_err(eth->dev, "Failed to flush SRAM entries during init (err: %d)\n", err);
++ 		return err;
+++	}
++ 
++ 	err = rhashtable_init(&eth->flow_table, &airoha_flow_table_params);
++-	if (err)
+++	if (err) {
+++		dev_err(eth->dev, "Failed to initialize global flow rhashtable (err: %d)\n", err);
++ 		return err;
+++	}
++ 
++ 	err = rhashtable_init(&ppe->l2_flows, &airoha_l2_flow_table_params);
++-	if (err)
+++	if (err) {
+++		dev_err(eth->dev, "Failed to initialize L2 flow rhashtable (err: %d)\n", err);
++ 		goto error_flow_table_destroy;
+++	}
++ 
++ 	err = airoha_ppe_debugfs_init(ppe);
++-	if (err)
+++	if (err) {
+++		dev_err(eth->dev, "Failed to init PPE debugfs (err: %d)\n", err);
++ 		goto error_l2_flow_table_destroy;
+++	}
++ 
+++	dev_info(eth->dev, "PPE Initialization completed successfully\n");
++ 	return 0;
++ 
++ error_l2_flow_table_destroy:
++--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c	2026-12-20 14:03:29.285306712 +0700
+++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c	2026-12-20 14:03:14.293134476 +0700
++@@ -34,6 +34,169 @@
++ 		seq_printf(m, ":%d", *dest_port);
++ }
++ 
+++static void airoha_debugfs_ppe_print_tuple_json(struct seq_file *m,
+++					   const char *prefix,
+++					   void *src_addr, void *dest_addr,
+++					   u16 *src_port, u16 *dest_port,
+++					   bool ipv6)
+++{
+++	__be32 n_addr[IPV6_ADDR_WORDS];
+++
+++	if (ipv6) {
+++		ipv6_addr_cpu_to_be32(n_addr, src_addr);
+++		seq_printf(m, "\"%s_src\":\"%pI6\",", prefix, n_addr);
+++		ipv6_addr_cpu_to_be32(n_addr, dest_addr);
+++		seq_printf(m, "\"%s_dest\":\"%pI6\"", prefix, n_addr);
+++	} else {
+++		seq_printf(m, "\"%s_src\":\"%pI4h\",", prefix, src_addr);
+++		seq_printf(m, "\"%s_dest\":\"%pI4h\"", prefix, dest_addr);
+++	}
+++
+++	if (src_port)
+++		seq_printf(m, ",\"%s_src_port\":%d", prefix, *src_port);
+++	if (dest_port)
+++		seq_printf(m, ",\"%s_dest_port\":%d", prefix, *dest_port);
+++}
+++
+++static int airoha_ppe_debugfs_foe_json_show(struct seq_file *m, void *private)
+++{
+++	static const char *const ppe_type_str[] = {
+++		[PPE_PKT_TYPE_IPV4_HNAPT] = "IPv4 5T",
+++		[PPE_PKT_TYPE_IPV4_ROUTE] = "IPv4 3T",
+++		[PPE_PKT_TYPE_BRIDGE] = "L2B",
+++		[PPE_PKT_TYPE_IPV4_DSLITE] = "DS-LITE",
+++		[PPE_PKT_TYPE_IPV6_ROUTE_3T] = "IPv6 3T",
+++		[PPE_PKT_TYPE_IPV6_ROUTE_5T] = "IPv6 5T",
+++		[PPE_PKT_TYPE_IPV6_6RD] = "6RD",
+++	};
+++	static const char *const ppe_state_str[] = {
+++		[AIROHA_FOE_STATE_INVALID] = "Invalid",
+++		[AIROHA_FOE_STATE_UNBIND] = "Unbind",
+++		[AIROHA_FOE_STATE_BIND] = "Bind",
+++		[AIROHA_FOE_STATE_FIN] = "FIN",
+++	};
+++	struct airoha_ppe *ppe = m->private;
+++	u32 ppe_num_entries = airoha_ppe_get_total_num_entries(ppe);
+++	bool first_entry = true;
+++	int i;
+++
+++	seq_puts(m, "[\n");
+++
+++	for (i = 0; i < ppe_num_entries; i++) {
+++		const char *state_str, *type_str = "UNKNOWN";
+++		void *src_addr = NULL, *dest_addr = NULL;
+++		u16 *src_port = NULL, *dest_port = NULL;
+++		struct airoha_foe_mac_info_common *l2;
+++		unsigned char h_source[ETH_ALEN] = {};
+++		struct airoha_foe_stats64 stats = {};
+++		unsigned char h_dest[ETH_ALEN];
+++		struct airoha_foe_entry *hwe;
+++		u32 type, state, ib2, data;
+++		bool ipv6 = false;
+++
+++		hwe = airoha_ppe_foe_get_entry(ppe, i);
+++		if (!hwe)
+++			continue;
+++
+++		state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1);
+++		if (!state)
+++			continue;
+++
+++		state_str = ppe_state_str[state % ARRAY_SIZE(ppe_state_str)];
+++		type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, hwe->ib1);
+++		if (type < ARRAY_SIZE(ppe_type_str) && ppe_type_str[type])
+++			type_str = ppe_type_str[type];
+++
+++		if (!first_entry)
+++			seq_puts(m, ",\n");
+++		first_entry = false;
+++
+++		seq_printf(m, "  {\"index\":%d,\"state\":\"%s\",\"type\":\"%s\"",
+++			   i, state_str, type_str);
+++
+++		switch (type) {
+++		case PPE_PKT_TYPE_IPV4_HNAPT:
+++		case PPE_PKT_TYPE_IPV4_DSLITE:
+++			src_port = &hwe->ipv4.orig_tuple.src_port;
+++			dest_port = &hwe->ipv4.orig_tuple.dest_port;
+++			fallthrough;
+++		case PPE_PKT_TYPE_IPV4_ROUTE:
+++			src_addr = &hwe->ipv4.orig_tuple.src_ip;
+++			dest_addr = &hwe->ipv4.orig_tuple.dest_ip;
+++			break;
+++		case PPE_PKT_TYPE_IPV6_ROUTE_5T:
+++			src_port = &hwe->ipv6.src_port;
+++			dest_port = &hwe->ipv6.dest_port;
+++			fallthrough;
+++		case PPE_PKT_TYPE_IPV6_ROUTE_3T:
+++		case PPE_PKT_TYPE_IPV6_6RD:
+++			src_addr = &hwe->ipv6.src_ip;
+++			dest_addr = &hwe->ipv6.dest_ip;
+++			ipv6 = true;
+++			break;
+++		default:
+++			break;
+++		}
+++
+++		if (src_addr && dest_addr) {
+++			seq_puts(m, ",");
+++			airoha_debugfs_ppe_print_tuple_json(m, "orig", src_addr, dest_addr,
+++							    src_port, dest_port, ipv6);
+++		}
+++
+++		switch (type) {
+++		case PPE_PKT_TYPE_IPV4_HNAPT:
+++		case PPE_PKT_TYPE_IPV4_DSLITE:
+++			src_port = &hwe->ipv4.new_tuple.src_port;
+++			dest_port = &hwe->ipv4.new_tuple.dest_port;
+++			fallthrough;
+++		case PPE_PKT_TYPE_IPV4_ROUTE:
+++			src_addr = &hwe->ipv4.new_tuple.src_ip;
+++			dest_addr = &hwe->ipv4.new_tuple.dest_ip;
+++			seq_puts(m, ",");
+++			airoha_debugfs_ppe_print_tuple_json(m, "new", src_addr, dest_addr,
+++							    src_port, dest_port, ipv6);
+++			break;
+++		default:
+++			break;
+++		}
+++
+++		if (type == PPE_PKT_TYPE_BRIDGE) {
+++			data = hwe->bridge.data;
+++			ib2 = hwe->bridge.ib2;
+++			l2 = &hwe->bridge.l2.common;
+++			*((__be16 *)&h_source[4]) = cpu_to_be16(hwe->bridge.l2.src_mac_lo);
+++		} else if (type >= PPE_PKT_TYPE_IPV6_ROUTE_3T) {
+++			data = hwe->ipv6.data;
+++			ib2 = hwe->ipv6.ib2;
+++			l2 = &hwe->ipv6.l2;
+++			*((__be16 *)&h_source[4]) = 0;
+++		} else {
+++			data = hwe->ipv4.data;
+++			ib2 = hwe->ipv4.ib2;
+++			l2 = &hwe->ipv4.l2.common;
+++			*((__be16 *)&h_source[4]) = cpu_to_be16(hwe->ipv4.l2.src_mac_lo);
+++		}
+++
+++		airoha_ppe_foe_entry_get_stats(ppe, i, &stats);
+++
+++		*((__be32 *)h_dest) = cpu_to_be32(l2->dest_mac_hi);
+++		*((__be16 *)&h_dest[4]) = cpu_to_be16(l2->dest_mac_lo);
+++		*((__be32 *)h_source) = cpu_to_be32(l2->src_mac_hi);
+++
+++		seq_printf(m, ",\"eth_src\":\"%pM\",\"eth_dest\":\"%pM\",\"etype\":\"0x%04x\",\"data\":\"0x%08x\","
+++			      "\"vlan1\":%d,\"vlan2\":%d,\"ib1\":\"0x%08x\",\"ib2\":\"0x%08x\","
+++			      "\"packets\":%llu,\"bytes\":%llu}",
+++			   h_source, h_dest, l2->etype, data,
+++			   l2->vlan1, l2->vlan2, hwe->ib1, ib2,
+++			   stats.packets, stats.bytes);
+++	}
+++
+++	seq_puts(m, "\n]\n");
+++	return 0;
+++}
+++DEFINE_SHOW_ATTRIBUTE(airoha_ppe_debugfs_foe_json);
+++
++ static int airoha_ppe_debugfs_foe_show(struct seq_file *m, void *private,
++ 				       bool bind)
++ {
++@@ -132,16 +295,21 @@
++ 			break;
++ 		}
++ 
++-		if (type >= PPE_PKT_TYPE_IPV6_ROUTE_3T) {
+++		if (type == PPE_PKT_TYPE_BRIDGE) {
+++			data = hwe->bridge.data;
+++			ib2 = hwe->bridge.ib2;
+++			l2 = &hwe->bridge.l2.common;
+++			*((__be16 *)&h_source[4]) = cpu_to_be16(hwe->bridge.l2.src_mac_lo);
+++		} else if (type >= PPE_PKT_TYPE_IPV6_ROUTE_3T) {
++ 			data = hwe->ipv6.data;
++ 			ib2 = hwe->ipv6.ib2;
++ 			l2 = &hwe->ipv6.l2;
+++			*((__be16 *)&h_source[4]) = 0;
++ 		} else {
++ 			data = hwe->ipv4.data;
++ 			ib2 = hwe->ipv4.ib2;
++ 			l2 = &hwe->ipv4.l2.common;
++-			*((__be16 *)&h_source[4]) =
++-				cpu_to_be16(hwe->ipv4.l2.src_mac_lo);
+++			*((__be16 *)&h_source[4]) = cpu_to_be16(hwe->ipv4.l2.src_mac_lo);
++ 		}
++ 
++ 		airoha_ppe_foe_entry_get_stats(ppe, i, &stats);
++@@ -178,8 +346,10 @@
++ 	ppe->debugfs_dir = debugfs_create_dir("ppe", NULL);
++ 	debugfs_create_file("entries", 0444, ppe->debugfs_dir, ppe,
++ 			    &airoha_ppe_debugfs_foe_all_fops);
+++	debugfs_create_file("entries.json", 0444, ppe->debugfs_dir, ppe,
+++			    &airoha_ppe_debugfs_foe_json_fops);
++ 	debugfs_create_file("bind", 0444, ppe->debugfs_dir, ppe,
++ 			    &airoha_ppe_debugfs_foe_bind_fops);
++ 
++ 	return 0;
++-}
+++}
++\ No newline at end of file
++--- a/drivers/net/ethernet/airoha/airoha_regs.h	2026-12-20 14:03:29.285373513 +0700
+++++ b/drivers/net/ethernet/airoha/airoha_regs.h	2026-12-20 14:03:14.293202840 +0700
++@@ -39,6 +39,16 @@
++ #define FE_RST_GDM3_MBI_ARB_MASK	BIT(2)
++ #define FE_RST_CORE_MASK		BIT(0)
++ 
+++#define REG_FE_INT_STATUS		0x0008
+++#define	GDM2_RX_INTR3_MASK		BIT(23)
+++#define	GDM2_RX_INTR2_MASK		BIT(22)
+++#define	GDM2_RX_INTR1_MASK		BIT(21)
+++#define	GDM2_RX_INTR0_MASK		BIT(20)
+++#define	GDM2_TX_INTR2_MASK		BIT(18)
+++#define	GDM2_TX_INTR1_MASK		BIT(17)
+++#define	GDM2_TX_INTR0_MASK		BIT(16)
+++#define	PSE_FQ_EMPTY_MASK		BIT(8)
+++#define REG_FE_INT_ENABLE		0x000C
++ #define REG_FE_FOE_TS			0x0010
++ 
++ #define REG_FE_WAN_PORT			0x0024
++@@ -86,6 +96,9 @@
++ #define GDM2_RDM_ACK_WAIT_PREF_MASK	BIT(9)
++ #define GDM2_CHN_VLD_MODE_MASK		BIT(5)
++ 
+++#define REG_QDMA_FC_WIFI_SP		0x0190
+++#define WIFI_OFFLOAD_FC_EN_MASK		BIT(6)
+++
++ #define REG_FE_CSR_IFC_CFG		CSR_IFC_BASE
++ #define FE_IFC_EN_MASK			BIT(0)
++ 
++@@ -113,20 +126,34 @@
++ 
++ #define REG_CDM_VLAN_CTRL(_n)		CDM_BASE(_n)
++ #define CDM_VLAN_MASK			GENMASK(31, 16)
+++#define STAG_EN				BIT(0)
++ 
++ #define REG_CDM_FWD_CFG(_n)		(CDM_BASE(_n) + 0x08)
++ #define CDM_OAM_QSEL_MASK		GENMASK(31, 27)
+++#define EN7523_CDM_OAM_QSEL_MASK	GENMASK(31, 28)
++ #define CDM_VIP_QSEL_MASK		GENMASK(24, 20)
+++#define EN7523_CDM_VIP_QSEL_MASK	GENMASK(27, 24)
++ 
++ #define REG_CDM_CRSN_QSEL(_n, _m)	(CDM_BASE(_n) + 0x10 + ((_m) << 2))
++ #define CDM_CRSN_QSEL_REASON_MASK(_n)	\
++ 	GENMASK(4 + (((_n) % 4) << 3),	(((_n) % 4) << 3))
++-
+++#define EN7523_CDM_CRSN_QSEL_REASON_MASK(_n)	\
+++	GENMASK(4 + (((_n) % 4) << 2),	(((_n) % 4) << 2))
+++#define CDM_CRSN_QSEL_REASON_MASK_TARGET(_eth, _n) airoha_is(_eth, en7523) ? \
+++	EN7523_CDM_CRSN_QSEL_REASON_MASK(_n) : CDM_CRSN_QSEL_REASON_MASK(_n)
+++#define CDM_CRSN_QSEL_REASON_MASK_FIELD_PREP(_eth, _n1, _n2) airoha_is(_eth, en7523) ? \
+++	FIELD_PREP(EN7523_CDM_CRSN_QSEL_REASON_MASK(_n1), _n2) : \
+++	FIELD_PREP(CDM_CRSN_QSEL_REASON_MASK(_n1), _n2)
+++	
++ #define REG_CDM_LRO_RXQ(_n, _m)		(CDM_BASE(_n) + 0x78 + ((_m) & 0x4))
++ #define LRO_RXQ_MASK(_n)		GENMASK(4 + (((_n) & 0x3) << 3), ((_n) & 0x3) << 3)
+++#define EN7523_LRO_RXQ_MASK(_n)		GENMASK(((_n) & 0x3) * 4 + 3, ((_n) & 0x3) * 4)
+++#define EN7523_LRO_EN_MASK(_n)		BIT(24 + ((_n) & 0x3))
++ 
++ #define REG_CDM_LRO_EN(_n)		(CDM_BASE(_n) + 0x80)
++ #define LRO_RXQ_EN_MASK			GENMASK(7, 0)
+++#define EN7523_LRO_RXQ_EN_MASK		GENMASK(27, 24)
+++#define EN7523_LRO_ALL_RXQ_MASK		GENMASK(15, 0)
++ 
++ #define REG_CDM_LRO_LIMIT(_n)		(CDM_BASE(_n) + 0x84)
++ #define CDM_LRO_AGG_NUM_MASK		GENMASK(23, 16)
++@@ -152,6 +179,11 @@
++ #define GDM_INGRESS_FC_EN_MASK		BIT(1)
++ #define GDM_STAG_EN_MASK		BIT(0)
++ 
+++#define GDM1_BASE_STAG_EN		(GDM1_BASE + 0x10)
+++#define CPORT_TX_STAG_EN		BIT(2)
+++#define CPORT_RX_STAG_EN		BIT(1)
+++#define GDM1_RX_LAN_SPORT		BIT(0)
+++
++ #define REG_GDM_LEN_CFG(_n)		(GDM_BASE(_n) + 0x14)
++ #define GDM_SHORT_LEN_MASK		GENMASK(13, 0)
++ #define GDM_LONG_LEN_MASK		GENMASK(29, 16)
++@@ -174,9 +206,13 @@
++ #define REG_GDM_RXCHN_EN(_n)		(GDM_BASE(_n) + 0x28)
++ 
++ #define REG_FE_CPORT_CFG		(GDM1_BASE + 0x40)
+++#define FE_CPORT_DIS_FE2GSW_CRC		BIT(31)
+++#define FE_CPORT_DIS_GSW2FE_CRC		BIT(30)
++ #define FE_CPORT_PAD			BIT(26)
++ #define FE_CPORT_PORT_XFC_MASK		BIT(25)
++ #define FE_CPORT_QUEUE_XFC_MASK		BIT(24)
+++#define FE_CPORT_FE2SW_IPG		GENMASK(15, 8)
+++#define FE_CPORT_SW2FE_IPG		GENMASK(7, 0)
++ 
++ #define REG_FE_GDM_MIB_CLEAR(_n)	(GDM_BASE(_n) + 0xf0)
++ #define FE_GDM_MIB_RX_CLEAR_MASK	BIT(1)
++@@ -271,6 +307,7 @@
++ #define PPE_FLOW_CFG_IP4_HASH_FLOW_LABEL_MASK	BIT(18)
++ #define PPE_FLOW_CFG_IP4_NAT_FRAG_MASK		BIT(17)
++ #define PPE_FLOW_CFG_IP_PROTO_BLACKLIST_MASK	BIT(16)
+++#define PPE_FLOW_CFG_L2_BRIDGE_MASK		BIT(15)
++ #define PPE_FLOW_CFG_IP4_DSLITE_MASK		BIT(14)
++ #define PPE_FLOW_CFG_IP4_NAPT_MASK		BIT(13)
++ #define PPE_FLOW_CFG_IP4_NAT_MASK		BIT(12)
++@@ -331,14 +368,20 @@
++ #define DFT_CPORT_MASK(_n)			GENMASK(3 + (((_n) % 8) << 2), (((_n) % 8) << 2))
++ 
++ #define REG_PPE_TB_HASH_CFG(_n)			(((_n) ? PPE2_BASE : PPE1_BASE) + 0x250)
++-#define PPE_DRAM_HASH1_MODE_MASK		GENMASK(31, 28)
++-#define PPE_DRAM_HASH1_EN_MASK			BIT(24)
++-#define PPE_DRAM_HASH0_MODE_MASK		GENMASK(23, 20)
++-#define PPE_DRAM_TABLE_EN_MASK			BIT(16)
++-#define PPE_SRAM_HASH1_MODE_MASK		GENMASK(15, 12)
++-#define PPE_SRAM_HASH1_EN_MASK			BIT(8)
++-#define PPE_SRAM_HASH0_MODE_MASK		GENMASK(7, 4)
++-#define PPE_SRAM_TABLE_EN_MASK			BIT(0)
+++#define EN7581_PPE_DRAM_HASH1_MODE_MASK		GENMASK(31, 28)
+++#define EN7581_PPE_DRAM_HASH1_EN_MASK		BIT(24)
+++#define EN7523_PPE_DRAM_HASH0_MODE_MASK		GENMASK(15, 14)
+++#define EN7581_PPE_DRAM_HASH0_MODE_MASK		GENMASK(23, 20)
+++#define EN7523_PPE_DRAM_TABLE_EN_MASK		BIT(30)
+++#define EN7581_PPE_DRAM_TABLE_EN_MASK		BIT(16)
+++#define EN7523_PPE_SRAM_HASH1_MODE_MASK		GENMASK(23, 22)
+++#define EN7581_PPE_SRAM_HASH1_MODE_MASK		GENMASK(15, 12)
+++#define EN7523_PPE_SRAM_HASH1_EN_MASK		BIT(29)
+++#define EN7581_PPE_SRAM_HASH1_EN_MASK		BIT(8)
+++#define EN7523_PPE_SRAM_HASH0_MODE_MASK		GENMASK(21, 20)
+++#define EN7581_PPE_SRAM_HASH0_MODE_MASK		GENMASK(7, 4)
+++#define EN7523_PPE_SRAM_TABLE_EN_MASK		BIT(31)
+++#define EN7581_PPE_SRAM_TABLE_EN_MASK		BIT(0)
++ 
++ #define REG_PPE_MTU_BASE(_n)			(((_n) ? PPE2_BASE : PPE1_BASE) + 0x304)
++ #define REG_PPE_MTU(_m, _n)			(REG_PPE_MTU_BASE(_m) + (((_n) / 2) << 2))
++@@ -450,7 +493,9 @@
++ 	 ((_n) == 1) ? 0x0024 : 0x0020)
++ 
++ #define REG_INT_ENABLE(_b, _n)		\
++-	(((_n) == 4) ? 0x0750 + ((_b) << 5) :	\
+++	(((_n) == 6) ? 0x0034 + ((_b) << 5) :	\
+++	 ((_n) == 5) ? 0x0030 + ((_b) << 5) :	\
+++	 ((_n) == 4) ? 0x0750 + ((_b) << 5) :	\
++ 	 ((_n) == 3) ? 0x0744 + ((_b) << 5) :	\
++ 	 ((_n) == 2) ? 0x0740 + ((_b) << 5) :	\
++ 	 ((_n) == 1) ? 0x002c + ((_b) << 3) :	\
++@@ -489,6 +534,13 @@
++ #define IRQ0_FULL_INT_MASK		BIT(1)
++ #define IRQ0_INT_MASK			BIT(0)
++ 
+++/* EN7523 QDMA_CSR_INT_ENABLE5 30 */
+++#define EN7523_RX_COHERENT_LOW_INT_MASK				\
+++	(RX14_COHERENT_INT_MASK |	\
+++	 RX13_COHERENT_INT_MASK | RX12_COHERENT_INT_MASK |	\
+++	 RX11_COHERENT_INT_MASK | RX10_COHERENT_INT_MASK)
+++
+++
++ #define RX_COHERENT_LOW_INT_MASK				\
++ 	(RX15_COHERENT_INT_MASK | RX14_COHERENT_INT_MASK |	\
++ 	 RX13_COHERENT_INT_MASK | RX12_COHERENT_INT_MASK |	\
++@@ -551,6 +603,12 @@
++ #define RX1_DONE_INT_MASK		BIT(1)
++ #define RX0_DONE_INT_MASK		BIT(0)
++ 
+++/* EN7523 QDMA_CSR_INT_ENABLE6 34 */
+++#define EN7523_RX_NO_CPU_DSCP_LOW_INT_MASK					\
+++	(RX14_NO_CPU_DSCP_INT_MASK |	\
+++	 RX13_NO_CPU_DSCP_INT_MASK | RX12_NO_CPU_DSCP_INT_MASK |	\
+++	 RX11_NO_CPU_DSCP_INT_MASK | RX10_NO_CPU_DSCP_INT_MASK)
+++
++ #define RX_NO_CPU_DSCP_LOW_INT_MASK					\
++ 	(RX15_NO_CPU_DSCP_INT_MASK | RX14_NO_CPU_DSCP_INT_MASK |	\
++ 	 RX13_NO_CPU_DSCP_INT_MASK | RX12_NO_CPU_DSCP_INT_MASK |	\
++@@ -877,6 +935,7 @@
++ #define QDMA_DESC_DEI_MASK		BIT(25)
++ #define QDMA_DESC_NO_DROP_MASK		BIT(24)
++ #define QDMA_DESC_LEN_MASK		GENMASK(15, 0)
+++#define EN7523_QDMA_DESC_LEN_MASK	GENMASK(16, 0)
++ /* DATA */
++ #define QDMA_DESC_NEXT_ID_MASK		GENMASK(15, 0)
++ /* TX MSG0 */
++@@ -905,14 +964,24 @@
++ #define QDMA_ETH_RXMSG_SPTAG		GENMASK(21, 14)
++ /* RX MSG1 */
++ #define QDMA_ETH_RXMSG_DEI_MASK		BIT(31)
+++#define EN7523_QDMA_ETH_RXMSG_DEI_MASK	BIT(30)
++ #define QDMA_ETH_RXMSG_IP6_MASK		BIT(30)
+++#define EN7523_QDMA_ETH_RXMSG_IP6_MASK	BIT(29)
++ #define QDMA_ETH_RXMSG_IP4_MASK		BIT(29)
+++#define EN7523_QDMA_ETH_RXMSG_IP4_MASK	BIT(28)
++ #define QDMA_ETH_RXMSG_IP4F_MASK	BIT(28)
+++#define EN7523_QDMA_ETH_RXMSG_IP4F_MASK	BIT(27)
++ #define QDMA_ETH_RXMSG_L4_VALID_MASK	BIT(27)
+++#define EN7523_QDMA_ETH_RXMSG_L4_VALID_MASK	BIT(26)
++ #define QDMA_ETH_RXMSG_L4F_MASK		BIT(26)
+++#define EN7523_QDMA_ETH_RXMSG_L4F_MASK	BIT(25)
++ #define QDMA_ETH_RXMSG_SPORT_MASK	GENMASK(25, 21)
+++#define EN7523_QDMA_ETH_RXMSG_SPORT_MASK	GENMASK(24, 20)
++ #define QDMA_ETH_RXMSG_CRSN_MASK	GENMASK(20, 16)
+++#define EN7523_QDMA_ETH_RXMSG_CRSN_MASK	GENMASK(19, 15)
++ #define QDMA_ETH_RXMSG_PPE_ENTRY_MASK	GENMASK(15, 0)
+++#define EN7523_QDMA_ETH_RXMSG_PPE_ENTRY_MASK	GENMASK(14, 0)
+++#define EN7523_QDMA_ETH_RXMSG_UDF_MASK		GENMASK(30, 25)
++ /* RX MSG2 */
++ #define QDMA_ETH_RXMSG_AGG_COUNT_MASK	GENMASK(31, 24)
++ #define QDMA_ETH_RXMSG_L2_LEN_MASK	GENMASK(6, 0)
+diff --git a/target/linux/airoha/patches-6.18/930-06-net-airoha-en7523-airoha-gdm-dev-build-fixes.patch b/target/linux/airoha/patches-6.18/930-06-net-airoha-en7523-airoha-gdm-dev-build-fixes.patch
+new file mode 100644
+index 0000000..3943207
+--- /dev/null
++++ b/target/linux/airoha/patches-6.18/930-06-net-airoha-en7523-airoha-gdm-dev-build-fixes.patch
+@@ -0,0 +1,50 @@
++Subject: [PATCH] net: airoha: en7523: fix airoha_gdm_dev rebase build issues
++
++Fix four compile errors when rebasing EN7523 airoha_eth onto upstream
++OpenWrt airoha_gdm_dev (Linux 6.18.68):
++- Size txq_lock[] with constant AIROHA_NUM_TX_RING + AIROHA_NUM_QOS_CHANNELS
++- Iterate qdma->eth->soc->tx_ring in airoha_qdma_tx_cleanup()
++- Iterate AIROHA_NUM_NETDEV_TX_RINGS(eth->soc) in airoha_alloc_gdm_device()
++- Declare local chn in airoha_dev_xmit() and drop unused error_netdev_free label
++
++Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
++---
++--- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 14:21:12.438786233 +0700
+++++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 14:21:12.437822349 +0700
++@@ -2807,7 +2807,7 @@
++ 	struct airoha_queue *q;
++ 	LIST_HEAD(tx_list);
++ 	dma_addr_t addr;
++-	int i = 0, qid;
+++	int i = 0, qid, chn;
++ 	u16 index;
++ 	u8 fport;
++ 
++@@ -4171,7 +4171,7 @@
++ 	netdev->dev.of_node = of_node_get(np);
++ 	dev = netdev_priv(netdev);
++ 	u64_stats_init(&dev->stats.syncp);
++-	for (i = 0; i < ARRAY_SIZE(dev->txq_lock); i++)
+++	for (i = 0; i < AIROHA_NUM_NETDEV_TX_RINGS(eth->soc); i++)
++ 		spin_lock_init(&dev->txq_lock[i]);
++ 	dev->port = port;
++ 	dev->eth = eth;
++@@ -4425,7 +4425,6 @@
++ 		airoha_metadata_dst_free(port);
++ 	}
++ 	airoha_hw_cleanup(eth);
++-error_netdev_free:
++ 	free_netdev(eth->napi_dev);
++ 	platform_set_drvdata(pdev, NULL);
++ 
++--- a/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-20 14:21:12.438222781 +0700
+++++ b/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-20 14:04:46.917918115 +0700
++@@ -628,7 +628,7 @@
++ 	/* Serialize netdev_tx_completed_queue() calls per TX queue during
++ 	 * QDMA migration.
++ 	 */
++-	spinlock_t txq_lock[AIROHA_NUM_NETDEV_TX_RINGS];
+++	spinlock_t txq_lock[AIROHA_NUM_TX_RING + AIROHA_NUM_QOS_CHANNELS];
++ 
++ 	struct phylink *phylink;
++ 	struct phylink_config phylink_config;
+-- 
+2.47.3
+

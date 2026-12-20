@@ -1,14 +1,14 @@
-From 8022a79695ae60d051639b3340507fdeb30938f8 Mon Sep 17 00:00:00 2001
-From: Submitter Real Name <submitter@email.example>
-Date: Sun, 20 Dec 2026 13:03:33 +0700
-Subject: [PATCH 6/8] airoha: en7523: add HDR2-verified dual-slot sysupgrade
+From e939dfe5e3ba8e0f5a19b580b075a641a937c280 Mon Sep 17 00:00:00 2001
+From: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
+Date: Sun, 20 Dec 2026 14:35:24 +0700
+Subject: [PATCH 6/7] airoha: en7523: add HDR2-verified dual-slot sysupgrade
  and DSA 02_network
 
 Add board-scoped platform.sh verifying HDR2 magic, FIT magic at +0x100,
 and inverted IEEE CRC32 before upgrading Slot B (tclinux_slave), plus
 02_network configuring br-lan across MT7530 DSA ports lan1..lan4.
 
-Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 ---
  .../en7523/base-files/etc/board.d/02_network  | 19 ++++
  .../en7523/base-files/lib/upgrade/platform.sh | 95 +++++++++++++++++++

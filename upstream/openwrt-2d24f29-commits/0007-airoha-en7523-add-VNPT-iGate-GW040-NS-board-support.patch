@@ -1,14 +1,14 @@
-From 73e3f6e142b7a3ba0e1fbc3c8870ef9dc721f607 Mon Sep 17 00:00:00 2001
-From: Submitter Real Name <submitter@email.example>
-Date: Sun, 20 Dec 2026 13:03:33 +0700
-Subject: [PATCH 7/8] airoha: en7523: add VNPT iGate GW040-NS board support
+From 234e6d4c447d5b3f974cb02d9e0fd4025a82a537 Mon Sep 17 00:00:00 2001
+From: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
+Date: Sun, 20 Dec 2026 14:35:24 +0700
+Subject: [PATCH 7/7] airoha: en7523: add VNPT iGate GW040-NS board support
 
 Add board-only Device Tree and image definition for VNPT iGate GW040-NS
 (V1) using mkvnpt-hdr2 (from firmware-utils), keeping all 7 vendor NAND
 partitions strictly read-only and targeting Slot B (tclinux_slave).
 Drop FEATURES+=source-only now that a supported board is present.
 
-Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 ---
  .../linux/airoha/dts/en7523-vnpt-gw040ns.dts  | 249 ++++++++++++++++++
  target/linux/airoha/en7523/target.mk          |   1 -

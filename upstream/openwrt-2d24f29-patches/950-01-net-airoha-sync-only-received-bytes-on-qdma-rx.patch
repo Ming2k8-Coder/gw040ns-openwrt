@@ -9,7 +9,7 @@ Origin: Sirherobrine23/airoha_kernel commit 2071918b4300, rebased onto
 upstream OpenWrt airoha_gdm_dev + EN7523 (Linux 6.18.68).
 
 Signed-off-by: Benjamin Larsson <banan@ludd.ltu.se>
-Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 ---
 --- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 13:02:39.376822326 +0700
 +++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 13:02:39.379073635 +0700

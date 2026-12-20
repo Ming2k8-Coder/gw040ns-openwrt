@@ -12,7 +12,7 @@ napi_consume_skb() outside q->lock.
 
 Rebased onto upstream OpenWrt airoha_gdm_dev (Linux 6.18.68).
 
-Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 ---
 --- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 13:02:39.379073635 +0700
 +++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 13:02:39.381491983 +0700

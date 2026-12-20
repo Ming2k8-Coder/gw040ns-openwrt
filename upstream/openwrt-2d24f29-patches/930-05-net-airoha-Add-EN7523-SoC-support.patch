@@ -10,7 +10,7 @@ Queiroga), rebased cleanly onto upstream OpenWrt airoha_gdm_dev
 
 Signed-off-by: Matheus Sampaio Queiroga <srherobrine20@gmail.com>
 Signed-off-by: Benjamin Larsson <banan@ludd.ltu.se>
-Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 ---
 --- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 14:03:42.622525610 +0700
 +++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 14:03:42.626941833 +0700

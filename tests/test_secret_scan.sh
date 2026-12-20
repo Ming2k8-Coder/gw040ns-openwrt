@@ -24,13 +24,15 @@ if [ -n "$HITS" ]; then
 fi
 echo "[PASS] Secret & personal-data scan clean (0 leaks across repository)"
 
-# Ensure no fabricated Signed-off-by or Tested-by tags in upstream/ or docs/upstream/
-# (Allows only explicit submitter placeholders and verified recovered upstream authors)
-FAB=$(grep -rnI -E '^(Signed-off-by|Tested-by):' upstream/ docs/upstream/ | \
-	grep -vE '<Submitter|<Author|<Your|<Reviewer|placeholder|REPLACE|Benjamin Larsson <banan@ludd\.ltu\.se>|Matheus Sampaio Queiroga <srherobrine20@gmail\.com>' || true)
+# Ensure no fabricated/placeholder Signed-off-by or unverified Tested-by tags in upstream/ or docs/upstream/
+# (Allows only the owner's authentic DCO identity and verified recovered upstream authors; zero Tested-by allowed)
+BAD_SOB=$(grep -rnI -E '^Signed-off-by:' upstream/ docs/upstream/ | \
+	grep -vE 'Gia Nguyen <truongphamgianguyen@chilanggialai\.edu\.vn>|Benjamin Larsson <banan@ludd\.ltu\.se>|Matheus Sampaio Queiroga <srherobrine20@gmail\.com>' || true)
+BAD_TB=$(grep -rnI -E '^Tested-by:' upstream/ docs/upstream/ || true)
+FAB="${BAD_SOB}${BAD_TB}"
 if [ -n "$FAB" ]; then
-	echo "[FAIL] Unexpected non-placeholder Signed-off-by/Tested-by in upstream drafts:" >&2
+	echo "[FAIL] Unexpected Signed-off-by/Tested-by in upstream drafts:" >&2
 	echo "$FAB" >&2
 	exit 1
 fi
-echo "[PASS] Upstream DCO/Tested-by check clean (no fabricated identities)"
+echo "[PASS] Upstream DCO/Tested-by check clean (authentic DCO only, 0 fabricated Tested-by)"

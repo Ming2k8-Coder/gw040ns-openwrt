@@ -1,7 +1,7 @@
-From d87ab328a1fdd56cdd875c6dbb153ee2cb21a945 Mon Sep 17 00:00:00 2001
-From: Submitter Real Name <submitter@email.example>
-Date: Sun, 20 Dec 2026 13:03:33 +0700
-Subject: [PATCH 5/8] airoha: en7523: add reusable QDMA RX sync, BQL batching
+From ef7cb28b8605f71434aa5036a6338c98237b135e Mon Sep 17 00:00:00 2001
+From: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
+Date: Sun, 20 Dec 2026 14:35:24 +0700
+Subject: [PATCH 5/7] airoha: en7523: add reusable QDMA RX sync, BQL batching
  and trTCM fixes
 
 Add three reusable airoha_eth QDMA patches rebased onto airoha_gdm_dev:
@@ -9,7 +9,7 @@ Add three reusable airoha_eth QDMA patches rebased onto airoha_gdm_dev:
 - Batch per-subqueue BQL TX completions and shorten q->lock hold time
 - Fix EN7523 WAN egress trTCM 1024-byte token bucket shift
 
-Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 ---
  ...-sync-only-received-bytes-on-qdma-rx.patch |  34 +++++
  ...atch-per-subqueue-bql-tx-completions.patch | 141 ++++++++++++++++++
@@ -21,7 +21,7 @@ Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
 
 diff --git a/target/linux/airoha/patches-6.18/950-01-net-airoha-sync-only-received-bytes-on-qdma-rx.patch b/target/linux/airoha/patches-6.18/950-01-net-airoha-sync-only-received-bytes-on-qdma-rx.patch
 new file mode 100644
-index 0000000..c59b21f
+index 0000000..f9f8990
 --- /dev/null
 +++ b/target/linux/airoha/patches-6.18/950-01-net-airoha-sync-only-received-bytes-on-qdma-rx.patch
 @@ -0,0 +1,34 @@
@@ -36,7 +36,7 @@ index 0000000..c59b21f
 +upstream OpenWrt airoha_gdm_dev + EN7523 (Linux 6.18.68).
 +
 +Signed-off-by: Benjamin Larsson <banan@ludd.ltu.se>
-+Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
++Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 +---
 +--- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 13:02:39.376822326 +0700
 ++++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 13:02:39.379073635 +0700
@@ -61,7 +61,7 @@ index 0000000..c59b21f
 + 			goto free_frag;
 diff --git a/target/linux/airoha/patches-6.18/950-02-net-airoha-batch-per-subqueue-bql-tx-completions.patch b/target/linux/airoha/patches-6.18/950-02-net-airoha-batch-per-subqueue-bql-tx-completions.patch
 new file mode 100644
-index 0000000..696da6f
+index 0000000..7bb8202
 --- /dev/null
 +++ b/target/linux/airoha/patches-6.18/950-02-net-airoha-batch-per-subqueue-bql-tx-completions.patch
 @@ -0,0 +1,141 @@
@@ -79,7 +79,7 @@ index 0000000..696da6f
 +
 +Rebased onto upstream OpenWrt airoha_gdm_dev (Linux 6.18.68).
 +
-+Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
++Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 +---
 +--- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 13:02:39.379073635 +0700
 ++++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 13:02:39.381491983 +0700
@@ -208,7 +208,7 @@ index 0000000..696da6f
 + 	if (done) {
 diff --git a/target/linux/airoha/patches-6.18/950-03-net-airoha-en7523-wan-egress-trtcm-bucket-shift.patch b/target/linux/airoha/patches-6.18/950-03-net-airoha-en7523-wan-egress-trtcm-bucket-shift.patch
 new file mode 100644
-index 0000000..6a9e9c0
+index 0000000..c84acba
 --- /dev/null
 +++ b/target/linux/airoha/patches-6.18/950-03-net-airoha-en7523-wan-egress-trtcm-bucket-shift.patch
 @@ -0,0 +1,36 @@
@@ -223,7 +223,7 @@ index 0000000..6a9e9c0
 +REG_EGRESS_TRTCM_CFG byte mode. Rebased cleanly onto upstream OpenWrt
 +airoha_gdm_dev (Linux 6.18.68).
 +
-+Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
++Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 +---
 +--- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 13:02:39.381491983 +0700
 ++++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 13:02:39.383444639 +0700

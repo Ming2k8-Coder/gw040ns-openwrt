@@ -1,18 +1,22 @@
-From b2fa3f9d324d7746cb7f009e844cdc98f0310c75 Mon Sep 17 00:00:00 2001
-From: Submitter Real Name <submitter@email.example>
-Date: Sun, 20 Dec 2026 13:03:33 +0700
-Subject: [PATCH 3/8] airoha: en7523: add Ethernet, MT7530 DSA, I2C, pinctrl
+From 26a3a514e5d1b790305016eb30331d48f4edacc4 Mon Sep 17 00:00:00 2001
+From: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
+Date: Sun, 20 Dec 2026 14:35:24 +0700
+Subject: [PATCH 3/7] airoha: en7523: add Ethernet, MT7530 DSA, I2C, pinctrl
  and SoC DTSI nodes
 
 Enable reusable Airoha EN7523 SoC peripherals rebased onto upstream
-airoha_gdm_dev (Linux 6.18.68):
+airoha_gdm_dev (Linux 6.18.68), including the airoha_gdm_dev compile fixes
+and non-interactive Kconfig defaults:
 - airoha_eth EN7523 Frame Engine & QDMA support (Benjamin Larsson, Matheus Sampaio Queiroga)
 - MT7530 MMIO 4x GbE DSA switch support (Matheus Sampaio Queiroga)
 - i2c-mt7621 EN7523 SIF compatible
-- pinctrl TX_DISABLE pad exclusion & clk-en7523 reset pulse
+- pinctrl TX_DISABLE pad exclusion & clk-en7523 reset pulse (Long Ngo Tien)
 - SoC peripheral nodes in en7523.dtsi (disabled by default)
 
-Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
+Note: Confirm upstream author Ack/Signed-off-by tags for rebased inherited
+patches before merging upstream.
+
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 ---
  target/linux/airoha/dts/en7523.dtsi           |  204 +-
  target/linux/airoha/en7523/config-6.18        |   71 +-
@@ -23,7 +27,8 @@ Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
  ...-03-i2c-mt7621-add-EN7523-compatible.patch |   21 +
  ...locate-GDM-ports-before-QDMA-hw-init.patch |   69 +
  ...05-net-airoha-Add-EN7523-SoC-support.patch | 3008 +++++++++++++++++
- 9 files changed, 3702 insertions(+), 38 deletions(-)
+ ...ha-en7523-airoha-gdm-dev-build-fixes.patch |   50 +
+ 10 files changed, 3752 insertions(+), 38 deletions(-)
  create mode 100644 target/linux/airoha/patches-6.18/202-29-pinctrl-airoha-exclude-TX-disable-pad-from-EN7523-pon-group.patch
  create mode 100644 target/linux/airoha/patches-6.18/202-30-clk-en7523-add-reset-pulse-operation.patch
  create mode 100644 target/linux/airoha/patches-6.18/930-01-net-dsa-mt7530-Add-EN7523-support.patch
@@ -31,6 +36,7 @@ Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
  create mode 100644 target/linux/airoha/patches-6.18/930-03-i2c-mt7621-add-EN7523-compatible.patch
  create mode 100644 target/linux/airoha/patches-6.18/930-04-net-airoha-allocate-GDM-ports-before-QDMA-hw-init.patch
  create mode 100644 target/linux/airoha/patches-6.18/930-05-net-airoha-Add-EN7523-SoC-support.patch
+ create mode 100644 target/linux/airoha/patches-6.18/930-06-net-airoha-en7523-airoha-gdm-dev-build-fixes.patch
 
 diff --git a/target/linux/airoha/dts/en7523.dtsi b/target/linux/airoha/dts/en7523.dtsi
 index 98c902f..17f9683 100644
@@ -923,7 +929,7 @@ index 0000000..5a11a24
 + 
 diff --git a/target/linux/airoha/patches-6.18/930-03-i2c-mt7621-add-EN7523-compatible.patch b/target/linux/airoha/patches-6.18/930-03-i2c-mt7621-add-EN7523-compatible.patch
 new file mode 100644
-index 0000000..850d801
+index 0000000..7fac76a
 --- /dev/null
 +++ b/target/linux/airoha/patches-6.18/930-03-i2c-mt7621-add-EN7523-compatible.patch
 @@ -0,0 +1,21 @@
@@ -936,7 +942,7 @@ index 0000000..850d801
 +Based on prior EN7523 I2C enablement by Matheus Sampaio Queiroga
 +<srherobrine20@gmail.com> (Sirherobrine23/airoha_kernel e42eada9caac).
 +
-+Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
++Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 +---
 +--- a/drivers/i2c/busses/i2c-mt7621.c	2026-12-20 12:59:15.511077292 +0700
 ++++ b/drivers/i2c/busses/i2c-mt7621.c	2026-12-20 12:59:15.511144035 +0700
@@ -950,7 +956,7 @@ index 0000000..850d801
 + 	{ /* sentinel */ }
 diff --git a/target/linux/airoha/patches-6.18/930-04-net-airoha-allocate-GDM-ports-before-QDMA-hw-init.patch b/target/linux/airoha/patches-6.18/930-04-net-airoha-allocate-GDM-ports-before-QDMA-hw-init.patch
 new file mode 100644
-index 0000000..270e9bc
+index 0000000..bc1e1e3
 --- /dev/null
 +++ b/target/linux/airoha/patches-6.18/930-04-net-airoha-allocate-GDM-ports-before-QDMA-hw-init.patch
 @@ -0,0 +1,69 @@
@@ -966,7 +972,7 @@ index 0000000..270e9bc
 +
 +Signed-off-by: Benjamin Larsson <banan@ludd.ltu.se>
 +Signed-off-by: Matheus Sampaio Queiroga <srherobrine20@gmail.com>
-+Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
++Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 +---
 +--- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 12:56:38.363305542 +0700
 ++++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 13:00:28.107514283 +0700
@@ -1025,7 +1031,7 @@ index 0000000..270e9bc
 + 		int j;
 diff --git a/target/linux/airoha/patches-6.18/930-05-net-airoha-Add-EN7523-SoC-support.patch b/target/linux/airoha/patches-6.18/930-05-net-airoha-Add-EN7523-SoC-support.patch
 new file mode 100644
-index 0000000..5f1a11d
+index 0000000..22383e2
 --- /dev/null
 +++ b/target/linux/airoha/patches-6.18/930-05-net-airoha-Add-EN7523-SoC-support.patch
 @@ -0,0 +1,3008 @@
@@ -1041,7 +1047,7 @@ index 0000000..5f1a11d
 +
 +Signed-off-by: Matheus Sampaio Queiroga <srherobrine20@gmail.com>
 +Signed-off-by: Benjamin Larsson <banan@ludd.ltu.se>
-+Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
++Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 +---
 +--- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 14:03:42.622525610 +0700
 ++++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 14:03:42.626941833 +0700
@@ -4037,6 +4043,62 @@ index 0000000..5f1a11d
 + /* RX MSG2 */
 + #define QDMA_ETH_RXMSG_AGG_COUNT_MASK	GENMASK(31, 24)
 + #define QDMA_ETH_RXMSG_L2_LEN_MASK	GENMASK(6, 0)
+diff --git a/target/linux/airoha/patches-6.18/930-06-net-airoha-en7523-airoha-gdm-dev-build-fixes.patch b/target/linux/airoha/patches-6.18/930-06-net-airoha-en7523-airoha-gdm-dev-build-fixes.patch
+new file mode 100644
+index 0000000..3943207
+--- /dev/null
++++ b/target/linux/airoha/patches-6.18/930-06-net-airoha-en7523-airoha-gdm-dev-build-fixes.patch
+@@ -0,0 +1,50 @@
++Subject: [PATCH] net: airoha: en7523: fix airoha_gdm_dev rebase build issues
++
++Fix four compile errors when rebasing EN7523 airoha_eth onto upstream
++OpenWrt airoha_gdm_dev (Linux 6.18.68):
++- Size txq_lock[] with constant AIROHA_NUM_TX_RING + AIROHA_NUM_QOS_CHANNELS
++- Iterate qdma->eth->soc->tx_ring in airoha_qdma_tx_cleanup()
++- Iterate AIROHA_NUM_NETDEV_TX_RINGS(eth->soc) in airoha_alloc_gdm_device()
++- Declare local chn in airoha_dev_xmit() and drop unused error_netdev_free label
++
++Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
++---
++--- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 14:21:12.438786233 +0700
+++++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 14:21:12.437822349 +0700
++@@ -2807,7 +2807,7 @@
++ 	struct airoha_queue *q;
++ 	LIST_HEAD(tx_list);
++ 	dma_addr_t addr;
++-	int i = 0, qid;
+++	int i = 0, qid, chn;
++ 	u16 index;
++ 	u8 fport;
++ 
++@@ -4171,7 +4171,7 @@
++ 	netdev->dev.of_node = of_node_get(np);
++ 	dev = netdev_priv(netdev);
++ 	u64_stats_init(&dev->stats.syncp);
++-	for (i = 0; i < ARRAY_SIZE(dev->txq_lock); i++)
+++	for (i = 0; i < AIROHA_NUM_NETDEV_TX_RINGS(eth->soc); i++)
++ 		spin_lock_init(&dev->txq_lock[i]);
++ 	dev->port = port;
++ 	dev->eth = eth;
++@@ -4425,7 +4425,6 @@
++ 		airoha_metadata_dst_free(port);
++ 	}
++ 	airoha_hw_cleanup(eth);
++-error_netdev_free:
++ 	free_netdev(eth->napi_dev);
++ 	platform_set_drvdata(pdev, NULL);
++ 
++--- a/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-20 14:21:12.438222781 +0700
+++++ b/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-20 14:04:46.917918115 +0700
++@@ -628,7 +628,7 @@
++ 	/* Serialize netdev_tx_completed_queue() calls per TX queue during
++ 	 * QDMA migration.
++ 	 */
++-	spinlock_t txq_lock[AIROHA_NUM_NETDEV_TX_RINGS];
+++	spinlock_t txq_lock[AIROHA_NUM_TX_RING + AIROHA_NUM_QOS_CHANNELS];
++ 
++ 	struct phylink *phylink;
++ 	struct phylink_config phylink_config;
 -- 
 2.47.3
 

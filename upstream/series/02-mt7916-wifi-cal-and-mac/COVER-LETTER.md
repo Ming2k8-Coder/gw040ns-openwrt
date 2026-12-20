@@ -28,5 +28,5 @@
 
 ## DCO Template (Replace Before Submission)
 ```text
-Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 ```

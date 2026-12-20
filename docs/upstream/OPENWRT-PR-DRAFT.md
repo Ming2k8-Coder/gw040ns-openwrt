@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **FOR OWNER REVIEW ONLY — DO NOT SUBMIT AUTOMATICALLY.**
-> Replace `<Submitter Real Name> <<submitter@email.example>>` with your real DCO identity before submitting. Do **not** submit this PR until prerequisite Series 03 (EN7523 `airoha_eth` + MT7530 MMIO DSA) and Series 04 (`mkvnpt-hdr2` in `firmware-utils` + EN7523 `TEXT_OFFSET`/`loadaddr`) are merged or stacked in the same review sequence.
+> Authentic DCO is populated (`Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>`). Split, independently reviewable PR packages (1 for `openwrt/firmware-utils` + 7 for `openwrt/openwrt`) are ready under [`upstream/prs/`](../../upstream/prs/README.md). Do **not** submit PR #7 until prerequisite PRs #0–#4 and #6 are merged or stacked in the same review sequence.
 
 ---
 
@@ -51,12 +51,15 @@ Depends on:
 4. Flip `bootflag` (`0 -> 1`) at decimal offset `2097152` (`0x200000`) in `reservearea` and reboot.
 
 ### Testing
-- Tested on physical VNPT iGate GW040-NS V1 hardware:
+- **Physically verified on GW040-NS V1 under `openwrt@9b95be9` (Linux `6.18.54`, `v1.2.0-gw040ns`)**:
   - Dual-slot Slot B boot from stock U-Boot `G040E500000003`
   - `sysupgrade` validation & upgrade on `tclinux_slave`
   - MT7530 4× GbE DSA ports (`lan1..lan4`) & OpenWrt Failsafe on `lan1`
-  - MT7916 DBDC Wi-Fi 6 (2.4 GHz + 5 GHz) reading factory EEPROM at `reservearea + 0x4c000`
+  - MT7916 DBDC Wi-Fi 6 (2.4 GHz + 5 GHz) reading factory EEPROM at `reservearea + 0x4c000` (via `mediatek,mtd-eeprom`)
   - All 4 GPIO LEDs, 2 MT7916 LEDs, and hardware buttons
+- **Build-verified ONLY on `openwrt@2d24f29baa2b` (Linux `6.18.68`, not yet booted on hardware)**:
+  - Clean image build, `mkvnpt-hdr2 verify`, FIT SHA-1, and 7/7 RO vendor partitions in embedded DTB.
+  - Runtime boot and `nvmem-cells` MT7916 EEPROM loading on Linux `6.18.68` have **not** yet been tested on physical hardware.
 
 ### Commit Message Template
 ```text
@@ -78,5 +81,5 @@ Flash layout preserves all 7 vendor partitions read-only (including Slot A
 stock firmware and factory calibration in reservearea) and uses HDR2+FIT
 images verified in platform_check_image().
 
-Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 ```

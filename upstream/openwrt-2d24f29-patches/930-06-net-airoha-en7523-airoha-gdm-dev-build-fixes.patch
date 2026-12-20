@@ -7,7 +7,7 @@ OpenWrt airoha_gdm_dev (Linux 6.18.68):
 - Iterate AIROHA_NUM_NETDEV_TX_RINGS(eth->soc) in airoha_alloc_gdm_device()
 - Declare local chn in airoha_dev_xmit() and drop unused error_netdev_free label
 
-Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 ---
 --- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 14:21:12.438786233 +0700
 +++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 14:21:12.437822349 +0700

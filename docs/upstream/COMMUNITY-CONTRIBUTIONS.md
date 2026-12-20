@@ -1,7 +1,7 @@
 # Community Collaboration Drafts (For Owner Review Before Publishing)
 
 > [!IMPORTANT]
-> **DO NOT SUBMIT AUTOMATICALLY.** Every draft below is prepared for review and manual submission by the repository owner. All drafts recognize prior community work, avoid competitive framing, stick strictly to physically verified facts, and contain zero personal/device identifiers.
+> **DO NOT SUBMIT AUTOMATICALLY.** Every draft below is prepared for review and manual submission by **Gia Nguyen** (`truongphamgianguyen@chilanggialai.edu.vn`). All drafts recognize prior community work, avoid competitive framing, stick strictly to physically verified facts (clearly separating `v1.2.0`/Linux `6.18.54` hardware results from `2d24f29baa2b`/Linux `6.18.68` build-only results), and contain zero personal/device identifiers.
 
 ---
 
@@ -69,7 +69,7 @@ While validating high-rate Wi-Fi -> PPPoE -> GPON traffic on EN7523 hardware, we
 3. **EN7523 Read-Only Thermal Sensor**:
    - Added read-only `airoha,en7523-thermal` backend in `airoha_thermal.c` (reading BL2 `PTPSPARE0/2` eFuse + Chip-SCU `0x2f0` `DOUT_TADC` 4/6 trimmed mean, never touching AVS or PTP shutdown).
 
-All patches preserve original attribution and are cleanly separated in `gianguyen14/gw040ns-openwrt` (branch `feat/upstream-preparation`, `upstream/series/`). Happy to open targeted PRs for whichever pieces fit `econet-42x6-openwrt`!
+All patches preserve original attribution and are cleanly separated in `gianguyen14/gw040ns-openwrt` (`upstream/prs/` and `upstream/series/`). Note: throughput and `PASS=9, WARN=0, FAIL=0` results are from physical GW040-NS hardware on Linux `6.18.54` (`v1.1.3-exp1` / `v1.2.0-gw040ns`); the rebased Linux `6.18.68` (`airoha_gdm_dev`) series is **compile/CI-verified only** and has not yet been booted on hardware. Happy to open targeted PRs for whichever pieces fit `econet-42x6-openwrt`!
 ```
 
 ---
@@ -88,7 +88,7 @@ Thank you for your early research on the VNPT iGate GW040-NS and `vnptmodemresea
 Sharing a summary of physically verified GW040-NS V1 results from our Linux 6.18.54 port in case any parts are useful for your `universal-build` branch:
 
 - **Safe Dual-Slot A/B Flash Map**: Keeping all 7 stock partitions (`bootloader`, `romfile`, `tclinux`, `config`, `userdata`, `safedata`, `reservearea`) strictly `read-only` and isolating `bootflag` (`0x06fc0000`, 128 KiB) allows flashing OpenWrt solely into Slot B (`tclinux_slave`, 30 MiB) with 1-command rollback to stock VNPT.
-- **Stock U-Boot `HDR2` + FIT & RAM Bounds**: Stock U-Boot (`G040E500000003`) requires `fdt@1`, `kernel@1` (`0x80208000`), `filesystem@1`, `conf@1`, inverted CRC32 in `HDR2`, and decompressed kernel `< 21.97 MiB` (`< 0x81800000`). We also wrote a zero-dependency C tool (`mkvnpt-hdr2.c`) to replace inline Python header scripts.
+- **Stock U-Boot `HDR2` + FIT & RAM Bounds**: Stock U-Boot (`G040E500000003`) requires `fdt@1`, `kernel@1` (`0x80208000`), `filesystem@1`, `conf@1`, inverted CRC32 in `HDR2`, and decompressed kernel `< 21.97 MiB` (`< 0x81800000`). We also wrote a zero-dependency C tool (`mkvnpt-hdr2.c`, host CMake/CRC-verified; U-Boot TFTP path on the `6.18.68` candidate not yet hardware-tested) to replace inline Python header scripts.
 - **Hardware Findings**: Verified EN7571 BoB (`0x70`, cal `reservearea + 0x140477`), MT7916 factory EEPROM (`+0x4c000`), read-only EN7523 thermal sensor (`airoha,en7523-thermal`), OpenWrt Failsafe on **LAN 1**, and non-destructive `ramoverlay` preinit fallback when raw SPI-NAND JFFS2 fails to mount after power loss.
 - **GPON O5 & Performance**: Achieved GPON O5 + OMCI `generic` + PPPoE (`eth1.226`) on VNPT Nokia ISAM OLT with full R10 fail-closed optical safety, and fixed the EN7523 BQL upload bottleneck (`limit_min = 32768` + per-subqueue TX completion batching -> >300 Mbps Wi-Fi upload, 0 drops).
 
@@ -119,5 +119,5 @@ Wanted to share a few EN7523/EN7571 findings from physical GW040-NS testing that
    - Discovered that `airoha_eth_xmit_xpon_oam()` on `q_tx[7]` shared Linux `tx-7` BQL accounting without holding `txq->_xmit_lock`, and per-packet `netdev_tx_completed_queue(txq, 1, len)` collapsed BQL to `3036 B` under Wi-Fi + GPON DBA jitter.
    - Adding per-descriptor `bool skip_bql` for OAM, `limit_min = 32768` on GPON WAN TX queues, `DRV_XOFF`-only shared-ring wake (preserving BQL `STACK_XOFF`), and per-subqueue TX completion batching raised Wi-Fi upload from ~130 Mbps to >300 Mbps with exact 1:1 completion parity and 0 drops.
 
-Full diffs and offline regression tests are available in `gianguyen14/gw040ns-openwrt` (`feat/upstream-preparation`, `upstream/series/07-en7523-qdma-improvements/` & `08-gpon-omci-stack/`). Happy to share clean standalone patches if any of these apply to GN630E!
+Full diffs and offline regression tests are available in `gianguyen14/gw040ns-openwrt` (`upstream/prs/` & `upstream/series/07-en7523-qdma-improvements/`, `08-gpon-omci-stack/`). Note: physical GW040-NS validation applies to Linux `6.18.54` (`v1.1.3-exp1` / `v1.2.0-gw040ns`); the rebased Linux `6.18.68` base-board series is build-verified only and awaits hardware testing. Happy to share clean standalone patches if any of these apply to GN630E!
 ```

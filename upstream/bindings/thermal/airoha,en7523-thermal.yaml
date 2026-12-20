@@ -7,7 +7,7 @@ $schema: http://devicetree.org/meta-schemas/core.yaml#
 title: Airoha EN7523 Read-Only Thermal Sensor
 
 maintainers:
-  - <Submitter Real Name> <<submitter@email.example>>
+  - Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 
 description: |
   Read-only thermal diode sensor controller on Airoha/EcoNet EN7523 SoCs.

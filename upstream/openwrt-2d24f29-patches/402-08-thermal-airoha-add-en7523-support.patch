@@ -8,7 +8,7 @@ without modifying AVS DAC or PTP hardware shutdown trip registers.
 Rebased cleanly onto upstream OpenWrt regmap/multi-zone airoha_thermal.c
 (Linux 6.18.68).
 
-Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 ---
 --- a/drivers/thermal/airoha_thermal.c	2026-12-20 12:59:15.538707366 +0700
 +++ b/drivers/thermal/airoha_thermal.c	2026-12-20 12:59:15.538827790 +0700

@@ -9,7 +9,7 @@ Use 1024-byte ceiling-shift encoding specifically for EN7523
 REG_EGRESS_TRTCM_CFG byte mode. Rebased cleanly onto upstream OpenWrt
 airoha_gdm_dev (Linux 6.18.68).
 
-Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
+Signed-off-by: Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>
 ---
 --- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 13:02:39.381491983 +0700
 +++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 13:02:39.383444639 +0700
