@@ -1,0 +1,730 @@
+From: GW040-NS OpenWrt Port <gw040ns@local>
+Subject: [PATCH] airoha-ppe: EN7523 host-programmed PPE offload with GPON GEM/T-CONT metadata (default off)
+
+Evidence-based (see docs/en7523-hw-acceleration.md):
+ - The EN7523 NPU firmware (stock /userfs/npu_rv32.bin, 2022-11-10) only
+   implements MT79xx Wi-Fi offload; it has no HWNAT/PPE mailbox function.
+   The stock EcoNet hw_nat.ko programs the FOE table from the host.
+ - For GPON egress, stock hw_nat.ko PpeSetPortInfo() (TX magic 0x727a set
+   by xpon.ko gwan_prepare_tx_message) copies the QDMA TX message of the
+   learning packet into the FOE entry: data.CHANNEL, data.QID, SHAPER,
+   IB2.PSE_QOS and the SP_TAG (GEM port) into l2.etype (+46 IPv4/+50 IPv6).
+
+Changes:
+ 1. airoha_ppe_offload_setup(): on EN7523 run airoha_ppe_hw_init() directly
+    with no NPU and never request_module() under flow_offload_mutex.
+ 2. Master switch airoha_eth.en7523_hw_offload (default 0). With 0 the
+    datapath is identical to v1.2.0: no PPE init, FLOW_CLS_REPLACE refused,
+    xPON tc/flowtable bind refused (950-31 semantics kept). UNBIND/DESTROY
+    are always allowed. Writing 0 at runtime unbinds all HW flows at once.
+ 3. GPON upstream FOE entries mirror the CPU-path QDMA TX message:
+    CHANNEL=T-CONT, QID=queue, IB2.PSE_PORT=GDM2, IB2.PSE_QOS, SP_TAG=GEM.
+    VLANs whose service depends on PCP are refused (software path).
+ 4. Every BIND commit re-resolves the GPON service; an OMCI service change
+    unbinds all GPON-egress HW flows (work item, no lock inversion).
+ 5. airoha_eth.en7523_gpon_dir: 1 upstream, 2 downstream (default 1).
+    Downstream is opt-in because a bound GPON->LAN entry bypasses the CPU
+    RX path and therefore the per-GEM VLAN filtering of 950-30.
+ 6. debugfs ppe/en7523_accel: ready/bound/gated/miss/revalidate counters.
+ 7. Fix latent EN7523 table-entry-size mismatch: struct airoha_foe_entry is
+    64 bytes here, but TB_CFG BIT(3) was set (= 80-byte entries). Stock
+    hw_nat.ko sets BIT(3) only for foeSize==80 and its IPv6 field offsets
+    are the 64-byte layout. Program BIT(3) from PPE_ENTRY_SIZE and pin
+    the FOE offsets used for GPON metadata with static_assert().
+
+No change to R10 optical safety, rogue-ONU latch, TX gate, PLOAM/OMCI,
+AES, BIP, DBA or the extended-preamble gate. OMCI/PLOAM never enter the
+nftables flowtable, so they are never offloaded.
+
+diff -urN a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
+--- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 12:35:36.560708552 +0700
++++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 12:36:21.470189157 +0700
+@@ -3990,6 +3990,7 @@
+ 		rcu_assign_pointer(dev->xpon_service_tbl, NULL);
+ 		if (old)
+ 			kfree_rcu(old, rcu);
++		airoha_ppe_en7523_xpon_services_changed(dev->eth);
+ 		return;
+ 	}
+ 
+@@ -4002,6 +4003,7 @@
+ 		rcu_assign_pointer(dev->xpon_service_tbl, NULL);
+ 		if (old)
+ 			kfree_rcu(old, rcu);
++		airoha_ppe_en7523_xpon_services_changed(dev->eth);
+ 		return;
+ 	}
+ 
+@@ -4039,6 +4041,7 @@
+ 	rcu_assign_pointer(dev->xpon_service_tbl, tbl);
+ 	if (old)
+ 		kfree_rcu(old, rcu);
++	airoha_ppe_en7523_xpon_services_changed(dev->eth);
+ }
+ 
+ static int
+@@ -4137,6 +4140,51 @@
+ 	return fallback ? 0 : -ENOENT;
+ }
+ 
++/*
++ * EN7523 PPE offload (950-40): resolve the GEM/T-CONT/queue for a flow that
++ * egresses the GPON WAN. The CPU path classifies on the 802.1p PCP of every
++ * frame, but a flowtable entry carries no PCP, so any VLAN whose service
++ * selection depends on PCP is refused here and stays on the software path.
++ * Must be callable in atomic context (it is used under ppe_lock).
++ */
++int airoha_eth_xpon_flow_tx_info(struct airoha_gdm_dev *dev, bool vlan_valid,
++				 u16 vlan_id, struct airoha_xpon_tx_info *info)
++{
++	int i;
++
++	if (!dev || !info)
++		return -EINVAL;
++	if (!(dev->flags & AIROHA_PRIV_F_XPON_MANAGED) ||
++	    dev->xpon_mode != AIROHA_XPON_MODE_GPON)
++		return -EOPNOTSUPP;
++
++	spin_lock_bh(&dev->xpon_service_lock);
++	for (i = 0; i < AIROHA_XPON_MAX_SERVICES; i++) {
++		const struct airoha_xpon_service_cfg *s = &dev->xpon_services[i];
++
++		if (!s->valid || !s->pcp_valid)
++			continue;
++		if (!s->vlan_valid || (vlan_valid && s->vlan_id == vlan_id)) {
++			spin_unlock_bh(&dev->xpon_service_lock);
++			return -EPROTONOSUPPORT;
++		}
++	}
++	spin_unlock_bh(&dev->xpon_service_lock);
++
++	return airoha_eth_xpon_lookup_service(dev, vlan_valid, vlan_id,
++					     false, 0, info);
++}
++
++bool airoha_eth_netdev_is_xpon(struct net_device *netdev)
++{
++	struct airoha_gdm_dev *dev;
++
++	if (airoha_eth_validate_xpon_gdm2(netdev, &dev))
++		return false;
++
++	return !!(dev->flags & AIROHA_PRIV_F_XPON_MANAGED);
++}
++
+ int airoha_eth_xpon_get_tx_info(struct net_device *netdev, bool vlan_valid,
+ 				u16 vlan_id, bool pcp_valid, u8 pcp,
+ 				struct airoha_xpon_tx_info *info)
+@@ -5649,7 +5697,15 @@
+ 	case TC_SETUP_FT: {
+ 		struct airoha_gdm_dev *gdev = netdev_priv(dev);
+ 
+-		if (gdev->flags & AIROHA_PRIV_F_XPON_MANAGED)
++		/* 950-31: an xPON netdev refuses flowtable/tc offload unless the
++		 * EN7523 host PPE offload (950-40) is explicitly enabled. Always
++		 * let an UNBIND through so a block bound while it was enabled can
++		 * be released after it is switched off.
++		 */
++		if ((gdev->flags & AIROHA_PRIV_F_XPON_MANAGED) &&
++		    !airoha_ppe_en7523_xpon_tc_allowed() &&
++		    ((struct flow_block_offload *)type_data)->command !=
++		    FLOW_BLOCK_UNBIND)
+ 			return -EOPNOTSUPP;
+ 		return airoha_dev_setup_tc_block(dev, type_data);
+ 	}
+diff -urN a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
+--- a/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-20 12:35:36.563113629 +0700
++++ b/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-20 12:36:21.469321019 +0700
+@@ -673,6 +673,12 @@
+ 	bool oam;
+ };
+ 
++struct airoha_gdm_dev;
++
++int airoha_eth_xpon_flow_tx_info(struct airoha_gdm_dev *dev, bool vlan_valid,
++				 u16 vlan_id, struct airoha_xpon_tx_info *info);
++bool airoha_eth_netdev_is_xpon(struct net_device *netdev);
++
+ struct airoha_xpon_pcpu_stats {
+ 	struct u64_stats_sync syncp;
+ 	u64_stats_t tx_enter;
+@@ -800,6 +806,27 @@
+ 	 */
+ 	bool offload_setup_done;
+ 
++	/* EN7523 host-programmed PPE offload (950-40). The EN7523 NPU firmware
++	 * only implements MT79xx Wi-Fi offload (no HWNAT mailbox function), so
++	 * the FOE table is programmed directly by the host like the stock
++	 * EcoNet hw_nat.ko does. Gated by airoha_eth.en7523_hw_offload.
++	 */
++	bool en7523_ready;
++	struct work_struct en7523_flush_work;
++	struct {
++		atomic64_t setup_ok;
++		atomic64_t replace_gated;
++		atomic64_t commit_gated;
++		atomic64_t gpon_bind_prepared;
++		atomic64_t gpon_lookup_miss;
++		atomic64_t gpon_pcp_reject;
++		atomic64_t gpon_dir_reject;
++		atomic64_t gpon_revalidate_update;
++		atomic64_t gpon_revalidate_drop;
++		atomic64_t flush_runs;
++		atomic64_t flushed_entries;
++	} en7523_stats;
++
+ 	struct dentry *debugfs_dir;
+ };
+ 
+@@ -994,6 +1021,8 @@
+ void airoha_ppe_set_mtu(struct airoha_gdm_dev *dev);
+ void airoha_ppe_set_cpu_port(struct airoha_gdm_dev *dev, u8 ppe_id, u8 fport);
+ bool airoha_ppe_is_enabled(struct airoha_eth *eth, int index);
++bool airoha_ppe_en7523_xpon_tc_allowed(void);
++void airoha_ppe_en7523_xpon_services_changed(struct airoha_eth *eth);
+ void airoha_ppe_check_skb(struct airoha_ppe_dev *dev, struct sk_buff *skb,
+ 			  u16 hash, bool rx_wlan);
+ int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data);
+diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c	2026-12-20 12:35:36.565279271 +0700
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c	2026-12-20 12:47:26.552307260 +0700
+@@ -31,6 +31,78 @@
+ MODULE_PARM_DESC(en7523_offload,
+ 		 "EN7523 PPE offload mask: 1 IPv4 TCP, 2 IPv4 UDP, 4 IPv6 TCP, 8 IPv6 UDP, 16 L2 bridge");
+ 
++/*
++ * 950-40: EN7523 host-programmed PPE offload.
++ *
++ * Evidence (see docs/en7523-hw-acceleration.md): the EN7523 NPU firmware
++ * (npu_rv32.bin, 2022-11-10) only implements MT79xx Wi-Fi offload and has no
++ * HWNAT/PPE mailbox function, and the stock EcoNet hw_nat.ko programs the FOE
++ * table from the host. For GPON egress the stock driver copies the QDMA TX
++ * message of the learning packet into the FOE entry: CHANNEL, QID, SHAPER,
++ * IB2.PSE_QOS and the SP_TAG (GEM port) into l2.etype (PpeSetPortInfo,
++ * magic 0x727a from xpon.ko gwan_prepare_tx_message).
++ *
++ * Everything here is OFF by default: with en7523_hw_offload=0 the driver
++ * behaves exactly like v1.2.0 (no PPE init, xPON tc offload refused).
++ */
++static void airoha_ppe_en7523_schedule_flush(void);
++
++static bool en7523_hw_offload;
++
++static int en7523_hw_offload_set(const char *val, const struct kernel_param *kp)
++{
++	bool old = READ_ONCE(en7523_hw_offload);
++	int err;
++
++	err = param_set_bool(val, kp);
++	if (err)
++		return err;
++
++	/* Switching off: unbind every hardware flow right away so traffic
++	 * returns to the software path without waiting for fw4.
++	 */
++	if (old && !READ_ONCE(en7523_hw_offload))
++		airoha_ppe_en7523_schedule_flush();
++
++	return 0;
++}
++
++static const struct kernel_param_ops en7523_hw_offload_ops = {
++	.set = en7523_hw_offload_set,
++	.get = param_get_bool,
++};
++module_param_cb(en7523_hw_offload, &en7523_hw_offload_ops,
++		&en7523_hw_offload, 0644);
++MODULE_PARM_DESC(en7523_hw_offload,
++		 "EN7523 host-programmed PPE flow offload master switch (default 0 = v1.2.0 software datapath)");
++
++/* Downstream (GPON->LAN) is opt-in: a bound downstream entry is forwarded by
++ * the PPE without passing the CPU RX path, i.e. without the per-GEM VLAN
++ * filtering of 950-30. Upstream entries carry the exact GEM/T-CONT of the
++ * OMCI service and are revalidated on every bind.
++ */
++static unsigned int en7523_gpon_dir = 1;
++module_param(en7523_gpon_dir, uint, 0644);
++MODULE_PARM_DESC(en7523_gpon_dir,
++		 "EN7523 GPON PPE offload directions when enabled: 1 LAN->GPON (upstream, default), 2 GPON->LAN (downstream, opt-in)");
++
++static struct airoha_ppe *en7523_ppe;
++
++/* FOE layout must match what the EN7523 PPE (and stock hw_nat.ko) uses */
++static_assert(sizeof(struct airoha_foe_entry) == PPE_ENTRY_SIZE);
++static_assert(PPE_ENTRY_SIZE == 64);
++static_assert(offsetof(struct airoha_foe_entry, ipv4.ib2) == 16);
++static_assert(offsetof(struct airoha_foe_entry, ipv4.data) == 40);
++static_assert(offsetof(struct airoha_foe_entry, ipv4.l2.common.etype) == 46);
++static_assert(offsetof(struct airoha_foe_entry, ipv6.data) == 40);
++static_assert(offsetof(struct airoha_foe_entry, ipv6.ib2) == 44);
++static_assert(offsetof(struct airoha_foe_entry, ipv6.l2.etype) == 50);
++
++bool airoha_ppe_en7523_xpon_tc_allowed(void)
++{
++	return READ_ONCE(en7523_hw_offload);
++}
++
+ /* Serialize airoha_gdm_dev flags, QDMA pointer and PPE CPU port
+  * configuration.
+  */
+@@ -242,9 +314,16 @@
+ 		switch (eth->soc->version) {
+ 		case en7523:
+ 			/**
+-			 * the en7523 support for 64 and 80 bytes, current use 80 bytes for ppe
++			 * the en7523 support for 64 and 80 bytes:
+ 			 * 0 = 64 Bytes
+ 			 * 1 = 80 Bytes
++			 *
++			 * 950-40: struct airoha_foe_entry is 64 bytes on this
++			 * target (PPE_ENTRY_SIZE) and the stock hw_nat.ko field
++			 * offsets (IPv6 data@40, ib2@44, SP_TAG@50) are the
++			 * 64-byte layout, so the table must be programmed for
++			 * 64-byte entries. Stock init: foeSize==80 -> TB_CFG|=BIT(3),
++			 * foeSize==64 -> TB_CFG&=~BIT(3) (hw_nat.ko 0x3cb0/0x4124).
+ 			 */
+ 
+ 			airoha_fe_rmw(eth, REG_PPE_TB_CFG(i),
+@@ -275,7 +354,8 @@
+ 				      PPE_TB_ENTRY_SIZE_MASK,
+ 				      FIELD_PREP(PPE_TB_CFG_SEARCH_MISS_MASK, 3) |
+ 				      FIELD_PREP(PPE_TB_CFG_KEEPALIVE_MASK, 3) |
+-				      FIELD_PREP(PPE_TB_ENTRY_SIZE_MASK, 1) |
++				      FIELD_PREP(PPE_TB_ENTRY_SIZE_MASK,
++						 PPE_ENTRY_SIZE == 80) |
+ 				      PPE_TB_CFG_AGE_TCP_FIN_MASK |
+ 				      PPE_TB_CFG_AGE_UDP_MASK |
+ 				      PPE_TB_CFG_AGE_TCP_MASK |
+@@ -508,6 +588,7 @@
+ 	u32 qdata = FIELD_PREP(AIROHA_FOE_SHAPER_ID, 0x7f), ports_pad, val;
+ 	int wlan_etype = -EINVAL, dsa_port = airoha_get_dsa_port(&netdev);
+ 	struct airoha_foe_mac_info_common *l2;
++	int gpon_gem = -1;
+ 	u8 smac_id = 0xf;
+ 
+ 	memset(hwe, 0, sizeof(*hwe));
+@@ -546,6 +627,44 @@
+ 			}
+ 
+ 			port = dev->port;
++			if (airoha_is(eth, en7523) &&
++			    (dev->flags & AIROHA_PRIV_F_XPON_MANAGED)) {
++				struct airoha_xpon_tx_info xi = {};
++				int err;
++
++				/* 950-40: GPON egress. Mirror the QDMA TX message the
++				 * CPU path builds for this service (CHAN=T-CONT,
++				 * QUEUE, SP_TAG=GEM) the way stock hw_nat.ko does.
++				 */
++				if (!(READ_ONCE(en7523_gpon_dir) & BIT(0))) {
++					atomic64_inc(&eth->ppe->en7523_stats.gpon_dir_reject);
++					return -EOPNOTSUPP;
++				}
++
++				err = airoha_eth_xpon_flow_tx_info(dev,
++						data->vlan.num > 0,
++						data->vlan.num ? data->vlan.hdr[0].id : 0,
++						&xi);
++				if (err) {
++					if (err == -EPROTONOSUPPORT)
++						atomic64_inc(&eth->ppe->en7523_stats.gpon_pcp_reject);
++					else
++						atomic64_inc(&eth->ppe->en7523_stats.gpon_lookup_miss);
++					return -EOPNOTSUPP;
++				}
++
++				qdata |= FIELD_PREP(AIROHA_FOE_CHANNEL, xi.tcont) |
++					 FIELD_PREP(AIROHA_FOE_QID, xi.queue);
++				val |= FIELD_PREP(AIROHA_FOE_IB2_PSE_PORT,
++						  FE_PSE_PORT_GDM2) |
++				       FIELD_PREP(AIROHA_FOE_IB2_DSCP, dsfield) |
++				       AIROHA_FOE_IB2_PSE_QOS;
++				gpon_gem = xi.gem_port_id;
++				smac_id = port->id;
++				atomic64_inc(&eth->ppe->en7523_stats.gpon_bind_prepared);
++				goto gdm_done;
++			}
++
+ 			if (dsa_port >= 0 || airoha_is_lan_gdm_dev(dev))
+ 				pse_port = port->id == 4 ? FE_PSE_PORT_GDM4
+ 							 : port->id;
+@@ -581,6 +700,7 @@
+ 			smac_id = port->id;
+ 		}
+ 	}
++gdm_done:
+ 
+ 	if (is_multicast_ether_addr(data->eth.h_dest))
+ 		val |= AIROHA_FOE_IB2_MULTICAST;
+@@ -636,6 +756,9 @@
+ 	} else if (dsa_port >= 0) {
+ 		l2->etype = BIT(dsa_port);
+ 		l2->etype |= !data->vlan.num ? BIT(15) : 0;
++	} else if (gpon_gem >= 0) {
++		/* SP_TAG field: GEM port for the GDM2/GPON egress */
++		l2->etype = gpon_gem;
+ 	} else if (data->pppoe.num) {
+ 		l2->etype = ETH_P_PPP_SES;
+ 	}
+@@ -968,6 +1091,103 @@
+ 	return !memcmp(&e->data.d, &hwe->d, len - sizeof(hwe->ib1));
+ }
+ 
++static void airoha_ppe_en7523_entry_fields(struct airoha_foe_entry *e,
++					   u32 **ib2, u32 **data,
++					   struct airoha_foe_mac_info_common **l2)
++{
++	int type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, e->ib1);
++
++	/* Same field selection as airoha_ppe_foe_entry_prepare() */
++	if (type == PPE_PKT_TYPE_BRIDGE) {
++		*ib2 = &e->bridge.ib2;
++		*data = &e->bridge.data;
++		*l2 = &e->bridge.l2.common;
++	} else if (type >= PPE_PKT_TYPE_IPV6_ROUTE_3T) {
++		*ib2 = &e->ipv6.ib2;
++		*data = &e->ipv6.data;
++		*l2 = &e->ipv6.l2;
++	} else {
++		*ib2 = &e->ipv4.ib2;
++		*data = &e->ipv4.data;
++		*l2 = &e->ipv4.l2.common;
++	}
++}
++
++static bool airoha_ppe_en7523_is_gpon_egress(struct airoha_foe_entry *e)
++{
++	struct airoha_foe_mac_info_common *l2;
++	u32 *ib2, *data;
++
++	airoha_ppe_en7523_entry_fields(e, &ib2, &data, &l2);
++
++	return FIELD_GET(AIROHA_FOE_IB2_PSE_PORT, *ib2) == FE_PSE_PORT_GDM2 &&
++	       (*ib2 & AIROHA_FOE_IB2_PSE_QOS);
++}
++
++static struct airoha_gdm_dev *airoha_ppe_en7523_xpon_dev(struct airoha_eth *eth)
++{
++	struct airoha_gdm_port *port = eth->ports[AIROHA_GDM2_IDX];
++	int i;
++
++	if (!port)
++		return NULL;
++
++	for (i = 0; i < ARRAY_SIZE(port->devs); i++) {
++		struct airoha_gdm_dev *dev = port->devs[i];
++
++		if (dev && (dev->flags & AIROHA_PRIV_F_XPON_MANAGED))
++			return dev;
++	}
++
++	return NULL;
++}
++
++/* Called for every BIND commit on EN7523 (ppe_lock held, atomic).
++ * - refuses binding while the master switch is off;
++ * - re-resolves the GPON service of a GPON-egress entry so an OMCI
++ *   reprovisioning can never leave traffic on a stale GEM/T-CONT.
++ */
++static int airoha_ppe_en7523_validate_bind(struct airoha_ppe *ppe,
++					   struct airoha_foe_entry *e)
++{
++	struct airoha_xpon_tx_info xi = {};
++	struct airoha_foe_mac_info_common *l2;
++	struct airoha_gdm_dev *xdev;
++	u32 *ib2, *data, ndata;
++	bool vlan_valid;
++	int err;
++
++	if (!READ_ONCE(en7523_hw_offload)) {
++		atomic64_inc(&ppe->en7523_stats.commit_gated);
++		return -EPERM;
++	}
++
++	if (!airoha_ppe_en7523_is_gpon_egress(e))
++		return 0;
++
++	airoha_ppe_en7523_entry_fields(e, &ib2, &data, &l2);
++	xdev = airoha_ppe_en7523_xpon_dev(ppe->eth);
++	vlan_valid = FIELD_GET(AIROHA_FOE_IB1_BIND_VLAN_LAYER, e->ib1) > 0;
++	err = xdev ? airoha_eth_xpon_flow_tx_info(xdev, vlan_valid,
++						  vlan_valid ? l2->vlan1 : 0,
++						  &xi) : -ENODEV;
++	if (err) {
++		atomic64_inc(&ppe->en7523_stats.gpon_revalidate_drop);
++		return -ENOENT;
++	}
++
++	ndata = (*data & ~(AIROHA_FOE_CHANNEL | AIROHA_FOE_QID)) |
++		FIELD_PREP(AIROHA_FOE_CHANNEL, xi.tcont) |
++		FIELD_PREP(AIROHA_FOE_QID, xi.queue);
++	if (ndata != *data || l2->etype != xi.gem_port_id) {
++		*data = ndata;
++		l2->etype = xi.gem_port_id;
++		atomic64_inc(&ppe->en7523_stats.gpon_revalidate_update);
++	}
++
++	return 0;
++}
++
+ static int airoha_ppe_foe_commit_sram_entry(struct airoha_ppe *ppe, u32 sw_idx)
+ {
+ 	struct airoha_foe_entry *hwe = ppe->foe + sw_idx * sizeof(*hwe);
+@@ -1005,6 +1225,14 @@
+ 	struct airoha_npu *npu;
+ 	int err = 0;
+ 
++	if (airoha_is(eth, en7523) &&
++	    FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, e->ib1) ==
++	    AIROHA_FOE_STATE_BIND) {
++		err = airoha_ppe_en7523_validate_bind(ppe, e);
++		if (err)
++			return err;
++	}
++
+ 	memcpy(&hwe->d, &e->d, sizeof(*hwe) - sizeof(hwe->ib1));
+ 	wmb();
+ 
+@@ -1691,6 +1919,25 @@
+ 	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META))
+ 		return -EOPNOTSUPP;
+ 
++	if (airoha_is(eth, en7523)) {
++		struct flow_match_meta meta;
++		struct net_device *idev;
++		bool refuse = false;
++
++		flow_rule_match_meta(rule, &meta);
++		rcu_read_lock();
++		idev = dev_get_by_index_rcu(&init_net,
++					    meta.key->ingress_ifindex);
++		if (idev && airoha_eth_netdev_is_xpon(idev) &&
++		    !(READ_ONCE(en7523_gpon_dir) & BIT(1)))
++			refuse = true;
++		rcu_read_unlock();
++		if (refuse) {
++			atomic64_inc(&eth->ppe->en7523_stats.gpon_dir_reject);
++			return -EOPNOTSUPP;
++		}
++	}
++
+ 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL)) {
+ 		struct flow_match_control match;
+ 
+@@ -1802,7 +2049,10 @@
+ 	err = airoha_ppe_foe_entry_prepare(eth, &hwe, odev, offload_type,
+ 					   &data, l4proto, dsfield);
+ 	if (err) {
+-		dev_err(eth->dev, "Failed to prepare FOE entry (err: %d)\n", err);
++		if (err == -EOPNOTSUPP)
++			dev_dbg(eth->dev, "FOE entry not offloadable\n");
++		else
++			dev_err(eth->dev, "Failed to prepare FOE entry (err: %d)\n", err);
+ 		return err;
+ 	}
+ 
+@@ -1984,6 +2234,63 @@
+ 	return err;
+ }
+ 
++static void airoha_ppe_en7523_flush_work(struct work_struct *work)
++{
++	struct airoha_ppe *ppe = container_of(work, struct airoha_ppe,
++					      en7523_flush_work);
++	u32 sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
++	u32 i, n = airoha_ppe_get_total_num_entries(ppe), flushed = 0;
++	bool all = !READ_ONCE(en7523_hw_offload);
++
++	spin_lock_bh(&ppe_lock);
++	for (i = 0; i < n; i++) {
++		struct airoha_foe_entry *hwe = ppe->foe + i * sizeof(*hwe);
++
++		/* Do not keep BHs off for the whole table walk */
++		if (i && !(i % 256)) {
++			spin_unlock_bh(&ppe_lock);
++			cond_resched();
++			spin_lock_bh(&ppe_lock);
++		}
++
++		if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1) !=
++		    AIROHA_FOE_STATE_BIND)
++			continue;
++		if (!all && !airoha_ppe_en7523_is_gpon_egress(hwe))
++			continue;
++
++		hwe->ib1 &= ~AIROHA_FOE_IB1_BIND_STATE;
++		hwe->ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE,
++				       AIROHA_FOE_STATE_INVALID);
++		wmb();
++		if (i < sram_num_entries)
++			airoha_ppe_foe_commit_sram_entry(ppe, i);
++		flushed++;
++	}
++	spin_unlock_bh(&ppe_lock);
++
++	atomic64_inc(&ppe->en7523_stats.flush_runs);
++	atomic64_add(flushed, &ppe->en7523_stats.flushed_entries);
++	dev_info(ppe->eth->dev, "EN7523 PPE: unbound %u %s hardware flows\n",
++		 flushed, all ? "(offload disabled)" : "GPON-egress (service change)");
++}
++
++static void airoha_ppe_en7523_schedule_flush(void)
++{
++	struct airoha_ppe *ppe = READ_ONCE(en7523_ppe);
++
++	if (ppe && READ_ONCE(ppe->en7523_ready))
++		schedule_work(&ppe->en7523_flush_work);
++}
++
++void airoha_ppe_en7523_xpon_services_changed(struct airoha_eth *eth)
++{
++	struct airoha_ppe *ppe = eth ? eth->ppe : NULL;
++
++	if (ppe && airoha_is(eth, en7523) && READ_ONCE(ppe->en7523_ready))
++		schedule_work(&ppe->en7523_flush_work);
++}
++
+ static struct airoha_npu *airoha_ppe_npu_get(struct airoha_eth *eth)
+ {
+ 	struct airoha_npu *npu = airoha_npu_get(eth->dev);
+@@ -2032,10 +2339,23 @@
+ 
+ static int airoha_ppe_offload_setup(struct airoha_eth *eth)
+ {
+-	struct airoha_npu *npu = airoha_ppe_npu_get(eth);
+ 	struct airoha_ppe *ppe = eth->ppe;
+ 	int err, ppe_num_stats_entries;
++	struct airoha_npu *npu;
++
++	if (airoha_is(eth, en7523)) {
++		/* 950-40: no NPU on this path. Never request_module() from
++		 * here: it runs under flow_offload_mutex from the flowtable
++		 * workqueue (suspected cause of the D-state hang 950-31 hid).
++		 */
++		dev_info(eth->dev, "EN7523: host-programmed PPE offload (no NPU)\n");
++		airoha_ppe_hw_init(ppe);
++		WRITE_ONCE(ppe->en7523_ready, true);
++		atomic64_inc(&ppe->en7523_stats.setup_ok);
++		return 0;
++	}
+ 
++	npu = airoha_ppe_npu_get(eth);
+ 	dev_info(eth->dev, "Setting up PPE offload\n");
+ 	if (IS_ERR(npu))
+ 		return PTR_ERR(npu);
+@@ -2092,7 +2412,18 @@
+ 
+ 	mutex_lock(&flow_offload_mutex);
+ 
+-	if (!eth->npu) {
++	if (airoha_is(eth, en7523)) {
++		struct flow_cls_offload *f = type_data;
++
++		if (f->command == FLOW_CLS_REPLACE) {
++			if (!READ_ONCE(en7523_hw_offload)) {
++				atomic64_inc(&ppe->en7523_stats.replace_gated);
++				err = -EOPNOTSUPP;
++			} else if (!READ_ONCE(ppe->en7523_ready)) {
++				err = airoha_ppe_offload_setup(eth);
++			}
++		}
++	} else if (!eth->npu) {
+ 		dev_info(eth->dev, "NPU not attached, setting up offload\n");
+ 		err = airoha_ppe_offload_setup(eth);
+ 	}
+@@ -2221,7 +2552,10 @@
+ 	ppe->dev.priv = ppe;
+ 	ppe->eth = eth;
+ 	INIT_HLIST_HEAD(&ppe->pending_flows);
++	INIT_WORK(&ppe->en7523_flush_work, airoha_ppe_en7523_flush_work);
+ 	eth->ppe = ppe;
++	if (airoha_is(eth, en7523))
++		WRITE_ONCE(en7523_ppe, ppe);
+ 
+ 	ppe_num_entries = airoha_ppe_get_total_num_entries(ppe);
+ 	foe_size = ppe_num_entries * sizeof(struct airoha_foe_entry);
+@@ -2310,6 +2644,10 @@
+ 
+ 	mutex_unlock(&flow_offload_mutex);
+ 
++	if (READ_ONCE(en7523_ppe) == eth->ppe)
++		WRITE_ONCE(en7523_ppe, NULL);
++	cancel_work_sync(&eth->ppe->en7523_flush_work);
++
+ 	rhashtable_destroy(&eth->ppe->l2_flows);
+ 	rhashtable_destroy(&eth->flow_table);
+ 	debugfs_remove(eth->ppe->debugfs_dir);
+diff -urN a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+--- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c	2026-12-20 12:35:36.567419224 +0700
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c	2026-12-20 12:38:30.263242809 +0700
+@@ -341,6 +341,59 @@
+ }
+ DEFINE_SHOW_ATTRIBUTE(airoha_ppe_debugfs_foe_bind);
+ 
++/* 950-40: EN7523 host PPE offload status (read by gw040ns-accel / LuCI) */
++static int airoha_ppe_debugfs_en7523_show(struct seq_file *m, void *private)
++{
++	struct airoha_ppe *ppe = m->private;
++	u32 i, n = airoha_ppe_get_total_num_entries(ppe);
++	u32 bound = 0, bound_gpon_up = 0;
++
++	if (!airoha_is(ppe->eth, en7523))
++		return -EOPNOTSUPP;
++
++	for (i = 0; i < n; i++) {
++		struct airoha_foe_entry *hwe = ppe->foe + i * sizeof(*hwe);
++		u32 ib1 = READ_ONCE(hwe->ib1), ib2;
++		int type;
++
++		if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, ib1) !=
++		    AIROHA_FOE_STATE_BIND)
++			continue;
++		bound++;
++		type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, ib1);
++		if (type == PPE_PKT_TYPE_BRIDGE)
++			ib2 = READ_ONCE(hwe->bridge.ib2);
++		else if (type >= PPE_PKT_TYPE_IPV6_ROUTE_3T)
++			ib2 = READ_ONCE(hwe->ipv6.ib2);
++		else
++			ib2 = READ_ONCE(hwe->ipv4.ib2);
++		if (FIELD_GET(AIROHA_FOE_IB2_PSE_PORT, ib2) == FE_PSE_PORT_GDM2 &&
++		    (ib2 & AIROHA_FOE_IB2_PSE_QOS))
++			bound_gpon_up++;
++	}
++
++	seq_printf(m, "ready %d\n", READ_ONCE(ppe->en7523_ready));
++	seq_printf(m, "table_entries %u\n", n);
++	seq_printf(m, "bound %u\n", bound);
++	seq_printf(m, "bound_gpon_upstream %u\n", bound_gpon_up);
++#define P(x) seq_printf(m, #x " %lld\n", (long long)atomic64_read(&ppe->en7523_stats.x))
++	P(setup_ok);
++	P(replace_gated);
++	P(commit_gated);
++	P(gpon_bind_prepared);
++	P(gpon_lookup_miss);
++	P(gpon_pcp_reject);
++	P(gpon_dir_reject);
++	P(gpon_revalidate_update);
++	P(gpon_revalidate_drop);
++	P(flush_runs);
++	P(flushed_entries);
++#undef P
++
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(airoha_ppe_debugfs_en7523);
++
+ int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
+ {
+ 	ppe->debugfs_dir = debugfs_create_dir("ppe", NULL);
+@@ -350,6 +403,9 @@
+ 			    &airoha_ppe_debugfs_foe_json_fops);
+ 	debugfs_create_file("bind", 0444, ppe->debugfs_dir, ppe,
+ 			    &airoha_ppe_debugfs_foe_bind_fops);
++	if (airoha_is(ppe->eth, en7523))
++		debugfs_create_file("en7523_accel", 0444, ppe->debugfs_dir, ppe,
++				    &airoha_ppe_debugfs_en7523_fops);
+ 
+ 	return 0;
+ }
+\ No newline at end of file

@@ -13,7 +13,8 @@ support A/B testing on live hardware.
 
 --- a/drivers/net/ethernet/airoha/airoha_xpon.h
 +++ b/drivers/net/ethernet/airoha/airoha_xpon.h
-@@ -159,6 +159,8 @@
+@@ -158,7 +158,9 @@
+ #define GPON_DBG_TX_SYNC_OFFSET	0x35C
  /* Power management (always-on domain) */
  #define GPON_SLEEP_GLB_CFG	0x3A4
 +#define GPON_SLEEP_GLB_CFG_CNT_EN	BIT(30)
@@ -24,7 +25,7 @@ support A/B testing on live hardware.
   * Register bit definitions
 --- a/drivers/net/ethernet/airoha/airoha_xpon.c
 +++ b/drivers/net/ethernet/airoha/airoha_xpon.c
-@@ -69,6 +69,11 @@ static bool xpon_allow_uncalibrated = fa
+@@ -69,6 +69,11 @@
  MODULE_PARM_DESC(xpon_allow_uncalibrated,
  		 "allow GPON TX without valid BoB calibration (default 0: fail-closed)");
  
@@ -36,7 +37,7 @@ support A/B testing on live hardware.
  static bool gpon_check_tx_prereqs(struct xpon_priv *priv,
  				  bool *serial_ok, bool *cal_ok)
  {
-@@ -800,6 +805,8 @@ static void gpon_reset_activation_contex
+@@ -800,6 +805,8 @@
  
  static int gpon_dev_init(struct xpon_priv *priv)
  {
@@ -45,7 +46,7 @@ support A/B testing on live hardware.
  	/*
  	 * Reset all activation state that can survive an optical or interface
  	 * restart. Do not sweep the indirect GEM/T-CONT tables here; the EN7523
-@@ -810,5 +817,22 @@ static int gpon_dev_init(struct xpon_pri
+@@ -810,6 +817,23 @@
  	memset(priv->tcont_alloc_id, 0xff, sizeof(priv->tcont_alloc_id));
  	memset(priv->tcont_entity_id, 0xff, sizeof(priv->tcont_entity_id));
  	mutex_unlock(&priv->tcont_lock);
@@ -68,3 +69,4 @@ support A/B testing on live hardware.
 +	}
  	dev_dbg(priv->dev,
  		"GPON activation reset: onu=%#x state=%#x rsp=%#x pre=%#x eqd=%#x\n",
+ 		gpon_read(priv, GPON_ONU_ID),

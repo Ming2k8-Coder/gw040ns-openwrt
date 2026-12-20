@@ -38,8 +38,12 @@ Bug nay anh huong MOI reset line non-PCIC (FE/PDMA/QDMA/XSI MAC/GSW/...), khong
 chi rieng ethernet.
 --- a/drivers/clk/clk-en7523.c
 +++ b/drivers/clk/clk-en7523.c
-@@ -1030,3 +1030,3 @@
+@@ -1029,7 +1029,7 @@
+ {
  	struct en_rst_data *rst_data = container_of(rcdev, struct en_rst_data, rcdev);
  	u32 addr = rst_data->bank_ofs[id / RST_NR_PER_BANK];
 -	u32 val;
 +	u32 val = 0;
+ 
+ 	/* For PCIC reset logic is inverted, 0:assert 1:deassert*/
+ 	if (addr == REG_NP_SCU_PCIC)
