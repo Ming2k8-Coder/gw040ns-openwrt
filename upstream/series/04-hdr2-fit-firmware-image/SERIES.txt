@@ -1,0 +1,2 @@
+# Ordered kernel patch for Series 04 (baseline: openwrt@9b95be9, Linux 6.18.54)
+100-ARM-airoha-set-TEXT_OFFSET-2MiB.patch

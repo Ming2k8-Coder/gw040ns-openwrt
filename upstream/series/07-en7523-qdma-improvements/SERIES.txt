@@ -1,0 +1,6 @@
+# Ordered reusable QDMA/Ethernet patches for Series 07 (baseline: openwrt@9b95be9, Linux 6.18.54)
+950-33-airoha-eth-en7523-gpon-trtcm-bucket-shift.patch
+950-34-airoha-eth-en7523-wan-qdma-cngst-diag.patch
+950-35-airoha-eth-en7523-xpon-wan-bql-minimum.patch
+950-36-airoha-eth-per-subqueue-tx-completion-batching.patch
+950-39-airoha-eth-qdma-rx-sync-len-optimization.patch

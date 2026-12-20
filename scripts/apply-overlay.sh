@@ -23,9 +23,12 @@ echo "Applying overlay from $REPO_DIR/overlay -> $OWRT_DIR ..."
 cp -a "$REPO_DIR/overlay/." "$OWRT_DIR/"
 
 chmod +x \
+	"$OWRT_DIR/target/linux/airoha/en7523/base-files/etc/init.d/gw040ns-gpon" \
 	"$OWRT_DIR/target/linux/airoha/en7523/base-files/sbin/gw040ns-bmt-inspect" \
 	"$OWRT_DIR/target/linux/airoha/en7523/base-files/sbin/gw040ns-bootflag" \
-	"$OWRT_DIR/target/linux/airoha/en7523/base-files/sbin/gw040ns-wanport"
+	"$OWRT_DIR/target/linux/airoha/en7523/base-files/sbin/gw040ns-wanport" \
+	"$OWRT_DIR/target/linux/airoha/en7523/base-files/usr/sbin/gw040ns-gpon-guard" \
+	"$OWRT_DIR/target/linux/airoha/en7523/base-files/usr/sbin/gw040ns-validate"
 
 echo "Installing config: configs/gw040ns-full.config ..."
 cp "$REPO_DIR/configs/gw040ns-full.config" "$OWRT_DIR/.config"

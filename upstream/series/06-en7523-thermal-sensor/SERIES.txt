@@ -1,0 +1,2 @@
+# Ordered kernel patch for Series 06 (baseline: openwrt@9b95be9, Linux 6.18.54)
+402-08-thermal-airoha-add-en7523-support.patch
