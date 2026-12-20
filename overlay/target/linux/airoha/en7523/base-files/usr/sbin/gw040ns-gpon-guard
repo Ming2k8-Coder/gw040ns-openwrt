@@ -28,6 +28,18 @@ led_blink() {
 
 safe_mode=0
 
+tune_smp_irqs() {
+	[ -d /sys/devices/system/cpu/cpu1 ] || return 0
+	local irq
+	for name in airoha_eth.0 airoha_eth.4; do
+		irq=$(awk -v n="$name" '$NF == n { gsub(":", "", $1); print $1; exit }' /proc/interrupts 2>/dev/null)
+		if [ -n "$irq" ] && [ -w "/proc/irq/$irq/smp_affinity" ]; then
+			echo 2 > "/proc/irq/$irq/smp_affinity" 2>/dev/null
+		fi
+	done
+}
+
+tune_smp_irqs
 activate_gpon_safely() {
 	[ -e "$PARAM" ] || return 0
 	[ "$(cat "$PARAM" 2>/dev/null)" = "Y" ] && return 0
@@ -131,6 +143,18 @@ update_leds() {
 	led_solid "$LED_INET" "$inet_up"
 }
 
+tune_smp_irqs() {
+	[ -d /sys/devices/system/cpu/cpu1 ] || return 0
+	local irq
+	for name in airoha_eth.0 airoha_eth.4; do
+		irq=$(awk -v n="$name" '$NF == n { gsub(":", "", $1); print $1; exit }' /proc/interrupts 2>/dev/null)
+		if [ -n "$irq" ] && [ -w "/proc/irq/$irq/smp_affinity" ]; then
+			echo 2 > "/proc/irq/$irq/smp_affinity" 2>/dev/null
+		fi
+	done
+}
+
+tune_smp_irqs
 activate_gpon_safely
 
 while true; do
