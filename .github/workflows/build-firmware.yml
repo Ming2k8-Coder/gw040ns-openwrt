@@ -30,8 +30,15 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h
 
-      - name: Checkout gw040ns-openwrt
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Checkout (manual; this repository uses the SHA-256 object format)
+        env:
+          REPO_URL: https://github.com/${{ github.repository }}.git
+          REV: ${{ github.sha }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "$REPO_URL"
+          git fetch --depth=1 origin "$REV"
+          git checkout --detach FETCH_HEAD
 
       - name: Install OpenWrt build dependencies
         run: |

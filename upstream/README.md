@@ -50,8 +50,17 @@ flowchart TD
 
 ---
 
-## Baseline Comparison
+## Baseline Comparison & Phase 2 Verified Upstream Series
 
-- **Hardware-Validated Build Baseline**: `openwrt/openwrt` commit `9b95be917b2804cf877ca05c078175b37a3a95bf` (Linux `6.18.54`).
-- **Latest Upstream Audited**: `openwrt/openwrt` `main` commit `2d24f29baa2b` (2026-12-20).
-- See [UPSTREAM-READINESS-REPORT.md](../docs/upstream/UPSTREAM-READINESS-REPORT.md) for the full patch-by-patch delta against `2d24f29baa2b`.
+- **Hardware-Validated Full GPON Build Baseline (`v1.2.0-gw040ns`)**: `openwrt/openwrt` commit `9b95be917b2804cf877ca05c078175b37a3a95bf` (Linux `6.18.54`).
+- **Phase 2 Upstream Base-Board Build Baseline (Verified Clean Build)**: `openwrt/openwrt` `main` commit `2d24f29baa2b547fe03f7d55e6374b34758cefb6` (Linux `6.18.68`, `airoha_gdm_dev` architecture).
+  - **Actual Git Commit Series (`git format-patch`, verified `git apply --check` on `2d24f29baa2b`)**: [`openwrt-2d24f29-commits/`](openwrt-2d24f29-commits/) (`0001`..`0008`).
+  - **Rebased Linux `6.18.68` Kernel Patches (`--fuzz=0` verified)**: [`openwrt-2d24f29-patches/`](openwrt-2d24f29-patches/) (`402-08`, `930-03`..`930-06`, `950-01`..`950-03`).
+  - **`openwrt/firmware-utils` CMake Patch (CMake-built & HDR2-verified)**: [`series/04-hdr2-fit-firmware-image/0001-firmware-utils-add-mkvnpt-hdr2.patch`](series/04-hdr2-fit-firmware-image/0001-firmware-utils-add-mkvnpt-hdr2.patch).
+  - **Devicetree Binding YAML Schemas (`4/4` validated)**: [`bindings/`](bindings/).
+  - **Authentic Provenance & Licensing Audit**: [`PROVENANCE.md`](PROVENANCE.md).
+  - **Upstream Base-Board Firmware Candidate (Build-Verified, Pending Physical Hardware Boot)**:
+    - `openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin` (`8,388,885 B`, SHA-256 `f1ac8583bd0d16c7b1ddcaa2585f78bfdfafad2b254bfae9ab25076931d07c48`)
+    - Verified: `HDR2 CRC=0xeac7a838`, `FIT SHA-1 OK`, decompressed kernel `12.55 MiB` (`+9.42 MiB` margin below `0x81800000`), SquashFS aligned `0x3a0000`, `7/7` vendor NAND partitions `read-only`, `nvmem-cells` MT7916 EEPROM (`+0x4c000`).
+    - *Note: Built cleanly from `openwrt@2d24f29baa2b` without experimental GPON/OMCI or NPU code; physical hardware boot test on GW040-NS is still pending (`v1.2.0-gw040ns` remains the physically validated stable release).*
+- See [UPSTREAM-READINESS-REPORT.md](../docs/upstream/UPSTREAM-READINESS-REPORT.md) for the complete readiness audit and remaining human-action blockers.

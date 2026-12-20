@@ -18,8 +18,15 @@ jobs:
     name: Static, Safety, DTS, HDR2 & Accounting Regression Suite
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Checkout (manual; this repository uses the SHA-256 object format)
+        env:
+          REPO_URL: https://github.com/${{ github.repository }}.git
+          REV: ${{ github.sha }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "$REPO_URL"
+          git fetch --depth=1 origin "$REV"
+          git checkout --detach FETCH_HEAD
 
       - name: Install build & verification tools
         run: |
@@ -29,16 +36,23 @@ jobs:
             build-essential \
             device-tree-compiler \
             patch \
-            python3
+            python3 \
+            python3-yaml
 
       - name: Secret, personal-data & DCO fabrication scan
         run: bash tests/test_secret_scan.sh
+
+      - name: Validate Devicetree binding YAML schemas
+        run: python3 tests/test_dt_bindings.py
 
       - name: GPON optical, boot-safe START=99, overlay & flowtable safety checks
         run: bash tests/test_gpon_safety.sh
 
       - name: Shell syntax, gw040ns-bootflag sandbox & platform.sh HDR2 CRC32 tests
         run: bash tests/test_shell_scripts.sh
+
+      - name: Upstream 7-commit series applies with git am on pinned OpenWrt
+        run: bash tests/test_upstream_series.sh
 
       - name: Kernel patch series coverage & unified diff syntax check
         run: bash tests/test_patch_series.sh

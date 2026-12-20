@@ -35,15 +35,16 @@ OpenWrt (**Linux 6.18.54**) board support, dual-slot safe firmware, and native G
 | **SoC** | Airoha / EcoNet EN7523 (Dual Cortex-A53 in ARMv7 32-bit) | Implemented | **Physically validated** |
 | **RAM** | 512 MiB DDR3 (~480 MiB usable, 2 MiB ATF/PSCI reserved) | Implemented | **Physically validated** |
 | **Flash** | 128 MiB Winbond SPI-NAND (On-Die ECC, Dual-Slot A/B) | Implemented (7 stock partitions RO) | **Physically validated** |
-| **Thermal Sensor** | EN7523 read-only TADC diode (`airoha,en7523-thermal`) | Implemented (`402-08`) | **Physically validated** |
+| **Thermal Sensor** | EN7523 read-only TADC diode (`airoha,en7523-thermal`) | Implemented (`402-08`, read-only) | **Boots and registers `thermal_zone0` on v1.2.0; accuracy not independently calibrated** |
 | **LAN Switch** | MediaTek MT7530 MMIO DSA (`lan1..lan4`, `eth0` conduit) | Implemented (HW L2 bridge switch) | **Physically validated** |
 | **Wi-Fi 6** | MediaTek MT7916 DBDC AX3000 (`14c3:7906` + `14c3:790a`) | Implemented (`mt7915e`, factory EEPROM `+0x4c000`) | **Physically validated** (430 Mbps local UL, >300 Mbps Internet UL) |
 | **Optical Frontend** | Airoha **EN7571** BoB (I2C `0x70`, cal `+0x140477`, GPIO 16 TX-disable) | Implemented + R10 fail-closed safety | **Physically validated** (0 BOSA alarms, DDMI verified) |
 | **GPON / OMCI** | EN7523 xPON MAC/PHY + Kernel OMCI (`generic` profile) | Experimental out-of-tree stack | **Physically validated on VNPT Nokia ISAM (`ALCL`) OLT**; other OLTs untested |
-| **LEDs & Buttons** | 4 GPIO LEDs + 2 MT7916 Wi-Fi LEDs + 3 keys (`Reset`, `WPS`, `Wi-Fi`) | Implemented (`gw040ns-gpon-guard`, `mt76`) | **Physically validated** |
+| **LEDs & Buttons** | 4 GPIO LEDs + 2 MT7916 Wi-Fi LEDs + 3 keys (`Reset`, `WPS`, `Wi-Fi`) | Implemented (`gw040ns-gpon-guard`, `mt76`) | **Observed working by the owner on v1.2.0; no formal test log** |
 | **WAN Dataplane** | 32 KiB BQL (`950-35`), TX batching (`950-36`), RCU O(1) (`950-37`), Per-CPU (`950-38`), RX sync (`950-39`) | Implemented + SW flow offload | **Physically validated** (`v1.1.3-exp1` >300 Mbps UL; `v1.2.0` `PASS=9, WARN=0, FAIL=0`) |
 | **Hardware NAT / PPE & WED** | EN7523 PPE / NPU | Intentionally disabled on GPON WAN (`950-31`) | Audited (stock relies on proprietary NPU; `v1.3.0` researched separately) |
 | **Long-term multi-day soak** | Sustained load stability | — | **Not yet formally benchmarked** |
+| **Upstream-based candidate image** (OpenWrt `2d24f29baa2b`, Linux `6.18.68`, base board only, no GPON) | See [docs/upstream/SANITIZED-VALIDATION-LOGS.md](docs/upstream/SANITIZED-VALIDATION-LOGS.md) | Built + structurally verified | **Not flashed / untested on hardware** |
 
 ---
 

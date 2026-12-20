@@ -1,0 +1,34 @@
+From: Benjamin Larsson <banan@ludd.ltu.se>
+Subject: [PATCH] net: airoha: sync only the received bytes of an RX buffer
+
+Read and validate the descriptor length first and pass len to
+dma_sync_single_for_cpu(), avoiding unnecessary cache invalidation on
+non-coherent ARMv7 SoCs like EN7523.
+
+Origin: Sirherobrine23/airoha_kernel commit 2071918b4300, rebased onto
+upstream OpenWrt airoha_gdm_dev + EN7523 (Linux 6.18.68).
+
+Signed-off-by: Benjamin Larsson <banan@ludd.ltu.se>
+Signed-off-by: <Submitter Real Name> <<submitter@email.example>>
+---
+--- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 13:02:39.376822326 +0700
++++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 13:02:39.379073635 +0700
+@@ -1015,9 +1015,6 @@
+ 		q->tail = (q->tail + 1) % q->ndesc;
+ 		q->queued--;
+ 
+-		dma_sync_single_for_cpu(eth->dev, e->dma_addr,
+-					SKB_WITH_OVERHEAD(q->buf_size), dir);
+-
+ 		page = virt_to_head_page(e->buf);
+ 		len = airoha_is(eth, en7523) ?
+ 			FIELD_GET(EN7523_QDMA_DESC_LEN_MASK, desc_ctrl) :
+@@ -1027,6 +1024,8 @@
+ 		if (!len || data_len < len)
+ 			goto free_frag;
+ 
++		dma_sync_single_for_cpu(eth->dev, e->dma_addr, len, dir);
++
+ 		dev = airoha_qdma_get_gdm_dev(eth, desc);
+ 		if (IS_ERR(dev))
+ 			goto free_frag;

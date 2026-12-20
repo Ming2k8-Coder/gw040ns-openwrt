@@ -77,16 +77,25 @@ The `v1.2.0-gw040ns` firmware is **physically verified on real GW040-NS hardware
 
 ---
 
-## 5. Complete List of Remaining Blockers Before Official OpenWrt PR Submission
+## 5. Phase 2 Resolution Status & Remaining Human-Action Blockers
+
+### Technical Blockers Resolved in Phase 2 (`feat/upstream-preparation`)
+- **Authentic original authorship recovered** from `Sirherobrine23/airoha_kernel` (`Benjamin Larsson <banan@ludd.ltu.se>`, `Matheus Sampaio Queiroga <srherobrine20@gmail.com>`) and `realldz/econet-42x6-openwrt` (`Long Ngo Tien <realldz@users.noreply.github.com>`) — documented in [`upstream/PROVENANCE.md`](../../upstream/PROVENANCE.md).
+- **Redundant patches dropped**: `610-42x6` (fixed upstream in `256-02-v7.5`/`259-04-v7.5`) and `950-14` RX ring hunk (merged upstream in `182-v7.4`).
+- **EN7523 Ethernet, QDMA, I2C, and Thermal rebased onto `openwrt@2d24f29baa2b` (Linux `6.18.68`, `airoha_gdm_dev`)** with `--fuzz=0` verification.
+- **SoC/board DTS cleanly separated**: SoC peripherals moved to `en7523.dtsi` (`status = "disabled"`); board-only `en7523-vnpt-gw040ns.dts` enables only board peripherals and uses `nvmem-cells` for MT7916 EEPROM (`+0x4c000`).
+- **4 Devicetree binding YAML schemas** authored under `upstream/bindings/` and validated by `tests/test_dt_bindings.py`.
+- **`mkvnpt-hdr2.c` integrated into `openwrt/firmware-utils` (`CMakeLists.txt`)**, built via CMake, verified against real `v1.2.0` and new `2d24f29baa2b` images, and exported as `0001-firmware-utils-add-mkvnpt-hdr2.patch`.
+- **EN7523 `FEATURES+=source-only` resolved** in Commit 7 (`0007-airoha-en7523-add-VNPT-iGate-GW040-NS-board-support.patch`).
+- **Real 8-commit Git series exported & cleanly built** against `openwrt@2d24f29baa2b` (`openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin`, `8,388,885 B`, SHA-256 `f1ac8583bd0d16c7b1ddcaa2585f78bfdfafad2b254bfae9ab25076931d07c48`, `HDR2 CRC=0xeac7a838`, RAM margin `+9.42 MiB`, `7/7` vendor partitions RO).
+
+### Remaining Human-Action Blockers Before Opening Official Upstream PRs
 
 | Priority | Blocker | Affected Series | Required Action |
 |---|---|---|---|
-| **P0** | Real-name DCO `Signed-off-by:` required on all commits (no synthetic emails, no fabricated tags) | Series 01–08 | Repository owner supplies authentic `Signed-off-by:` and contacts original authors (Benjamin Larsson, Matheus Sampaio Queiroga, `realldz`) for inherited patches |
-| **P0** | Rebase EN7523 `airoha_eth` & QDMA patches onto OpenWrt `main` `airoha_gdm_dev` (`161-*`/`165-*`) | Series 03, 07 | Rebase `930-42`, `930-45`, `950-33..39` against `openwrt/openwrt@main` and build-test |
-| **P0** | Move SoC nodes from `en7523-vnpt-gw040ns.dts` into `en7523.dtsi` | Series 01, 03, 06 | Extract `eth`, `switch`, `i2c0`, `thermal`, `pinctrl`, `scu_reg` to `en7523.dtsi` (`status = "disabled"`) |
-| **P1** | Submit DT binding YAML schemas (`airoha,en7523-thermal`, `airoha,en7523-switch`, `airoha,en7523-eth`) | Series 03, 06 | Write & validate with `make dt_binding_check` |
-| **P1** | Submit `mkvnpt-hdr2.c` to OpenWrt `firmware-utils` repository | Series 04 | Open PR against `openwrt/firmware-utils`, then reference in `image/en7523.mk` |
-| **P1** | Verify `nvmem-cells` EEPROM loading on `mt76` (`14c3:7906`) on physical hardware | Series 02 | Test `nvmem-cells = <&eeprom_factory_4c000>` vs `mediatek,mtd-eeprom` on GW040-NS |
-| **P2** | Remove `FEATURES+=source-only` in `target/linux/airoha/en7523/target.mk` | Series 01 | Coordinate with OpenWrt Airoha target maintainers (Christian Marangi / Lorenzo Bianconi) |
-| **P2** | Separate GPON/OMCI/EN7571 subsystem RFCs & squash bring-up debug patches (`950-02..10`, `20`, `23..24`, `27`) | Series 08 | Keep out of base board PR; pursue via dedicated Linux/OpenWrt xPON RFC |
-| **P2** | Raw SPI-NAND JFFS2 vs UBIFS migration on Slot B `rootfs_data` | Series 05 | Document `81_gw040ns_overlay_guard` interim guard; evaluate UBI migration on Slot B |
+| **P0** | Real-name DCO `Signed-off-by:` required on all commits (no fabricated signatures) | `0001`..`0008` | Repository owner replaces `<Submitter Real Name> <<submitter@email.example>>` before submitting |
+| **P1** | Physical hardware boot test of the new `openwrt@2d24f29baa2b` (Linux `6.18.68`) base-board candidate (including `nvmem-cells` MT7916 EEPROM load) | `0001`..`0008` | Flash/RAM-boot candidate on GW040-NS and verify `eth0`/`lan1..lan4`, `mt7915e` EEPROM, and `thermal_zone0` before adding `Tested-by:` |
+| **P1** | Submit `0001-firmware-utils-add-mkvnpt-hdr2.patch` PR to `openwrt/firmware-utils` | Series 04 | Owner submits PR and updates `tools/firmware-utils/Makefile` bump in OpenWrt PR |
+| **P1** | Squash `0008` (`930-06`) into `0003` (`930-04`/`930-05`) during final interactive rebase before upstream submission | Series 03 | Clean single-pass commit history for upstream netdev/OpenWrt reviewers |
+| **P2** | Run `make dt_binding_check` with full Linux `dt-schema` suite | Series 01, 03, 06 | Verify YAML bindings against upstream kernel meta-schemas |
+| **P2** | Separate GPON/OMCI/EN7571 subsystem RFCs & Slot B UBIFS evaluation | Series 05, 08 | Keep out of base board PR; pursue via dedicated Linux/OpenWrt xPON RFC |

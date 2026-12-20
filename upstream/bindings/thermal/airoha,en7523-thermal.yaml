@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/thermal/airoha,en7523-thermal.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Airoha EN7523 Read-Only Thermal Sensor
+
+maintainers:
+  - <Submitter Real Name> <<submitter@email.example>>
+
+description: |
+  Read-only thermal diode sensor controller on Airoha/EcoNet EN7523 SoCs.
+  Reads bootloader-populated eFuse calibration registers (PTPSPARE0/2) and
+  samples the Chip-SCU thermal diode ADC (DOUT_TADC) using a trimmed mean
+  without modifying AVS or hardware trip shutdown registers.
+
+properties:
+  compatible:
+    const: airoha,en7523-thermal
+
+  reg:
+    maxItems: 1
+    description: Thermal / PTP eFuse register block (PTPSPARE0/2).
+
+  interrupts:
+    maxItems: 1
+
+  airoha,chip-scu:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Phandle to the EN7523 Chip-SCU syscon (0x1fa20000).
+
+  airoha,scu:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Phandle to the EN7523 NP-SCU syscon (0x1fb00000, PDIDR).
+
+  "#thermal-sensor-cells":
+    const: 0
+
+required:
+  - compatible
+  - reg
+  - airoha,chip-scu
+  - airoha,scu
+  - "#thermal-sensor-cells"
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    thermal: thermal-sensor@1efbd000 {
+        compatible = "airoha,en7523-thermal";
+        reg = <0x1efbd000 0x1000>;
+        interrupts = <GIC_SPI 23 IRQ_TYPE_LEVEL_HIGH>;
+        airoha,chip-scu = <&scu>;
+        airoha,scu = <&scu_reg>;
+        #thermal-sensor-cells = <0>;
+    };

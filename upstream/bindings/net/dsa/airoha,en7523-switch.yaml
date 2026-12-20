@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/net/dsa/airoha,en7523-switch.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Airoha EN7523 Integrated MT7530 MMIO Ethernet Switch
+
+maintainers:
+  - <Submitter Real Name> <<submitter@email.example>>
+
+description: |
+  Internal 4-port Gigabit Ethernet switch integrated in Airoha/EcoNet EN7523
+  SoCs, compatible with the MediaTek MT7530 MMIO DSA driver.
+
+allOf:
+  - $ref: /schemas/net/dsa/dsa.yaml#/$defs/ethernet-ports
+
+properties:
+  compatible:
+    const: airoha,en7523-switch
+
+  reg:
+    maxItems: 1
+
+  resets:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  interrupt-controller: true
+
+  "#interrupt-cells":
+    const: 1
+
+  mdio:
+    type: object
+    description: Internal Clause 22 MDIO bus for integrated GbE PHYs (reg 9..12).
+
+required:
+  - compatible
+  - reg
+  - resets
+  - interrupts
+  - ports
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/reset/airoha,en7523-reset.h>
+
+    switch@1fb58000 {
+        compatible = "airoha,en7523-switch";
+        reg = <0x1fb58000 0x8000>;
+        resets = <&scu EN7523_GSW_RST>;
+        interrupt-controller;
+        #interrupt-cells = <1>;
+        interrupts = <GIC_SPI 31 IRQ_TYPE_LEVEL_HIGH>;
+
+        ports {
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            port@1 {
+                reg = <1>;
+                label = "lan1";
+                phy-mode = "internal";
+                phy-handle = <&gsw_phy1>;
+            };
+
+            port@6 {
+                reg = <6>;
+                ethernet = <&gdm1>;
+                phy-mode = "internal";
+                fixed-link {
+                    speed = <10000>;
+                    full-duplex;
+                    pause;
+                };
+            };
+        };
+
+        mdio {
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            gsw_phy1: ethernet-phy@9 {
+                compatible = "ethernet-phy-ieee802.3-c22";
+                reg = <9>;
+            };
+        };
+    };
