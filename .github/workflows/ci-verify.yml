@@ -48,6 +48,9 @@ jobs:
       - name: GPON optical, boot-safe START=99, overlay & flowtable safety checks
         run: bash tests/test_gpon_safety.sh
 
+      - name: EN7523 HW NAT (950-40) default-off, non-persistent & upstream-only invariants
+        run: bash tests/test_accel_safety.sh
+
       - name: Shell syntax, gw040ns-bootflag sandbox & platform.sh HDR2 CRC32 tests
         run: bash tests/test_shell_scripts.sh
 

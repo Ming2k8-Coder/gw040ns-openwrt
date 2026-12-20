@@ -1,15 +1,16 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# gw040ns-accel: manage EN7523 host-programmed PPE hardware offload (v1.3.0, 950-40)
+# gw040ns-accel: manage EN7523 host-programmed PPE hardware offload (v1.3.0-exp1, 950-40)
 #
 #   gw040ns-accel status [--json]   show switches, PPE state and counters
-#   gw040ns-accel enable            enable HW offload (UCI + kernel + firewall)
+#   gw040ns-accel enable            runtime-only enable (after safety pre-checks)
 #   gw040ns-accel disable           immediate runtime disable -> v1.2.0 software path
 #   gw040ns-accel validate          one-shot hardware validation (PASS/WARN/FAIL)
-#   gw040ns-accel apply [boot]      apply UCI to the kernel (used by init script)
+#   gw040ns-accel apply boot        force everything off (init script, every boot)
 #
-# Default is disabled. Disabling unbinds every hardware flow at once; a reboot
-# with enabled=0 restores the exact v1.2.0 datapath (PPE never initialised).
+# HW NAT is never persistent: every boot (power loss, crash, reboot) starts
+# with it off. Disabling unbinds every hardware flow at once; a reboot
+# restores the exact v1.2.0 datapath (PPE never initialised).
 
 PARAMS=/sys/module/airoha_eth/parameters
 DBG=/sys/kernel/debug/ppe/en7523_accel
@@ -52,58 +53,74 @@ compute_mask() {
 	echo "$m"
 }
 
-compute_dir() {
-	d=0
-	[ "$(uget gpon_upstream)" = 0 ] || d=$((d | 1))
-	[ "$(uget gpon_downstream)" = 1 ] && d=$((d | 2))
-	echo "$d"
+# Safety pre-checks before switching HW NAT on. Prints the reason, returns 1.
+preflight() {
+	if [ ! -e "$PARAMS/en7523_hw_offload" ]; then
+		echo "kernel has no en7523_hw_offload parameter (not a v1.3.0 kernel)"
+		return 1
+	fi
+	if command -v omcictl >/dev/null 2>&1; then
+		o=$(omcictl status 2>/dev/null)
+		st=$(echo "$o" | awk '/^state:/{print $2}')
+		op=$(echo "$o" | awk '/^agent-operational:/{print $2}')
+		al=$(echo "$o" | awk '/^bosa-alarms:/{print $2}')
+		[ "$st" = 5 ] || { echo "GPON is not in O5 (state=${st:-unknown})"; return 1; }
+		[ "$op" = 1 ] || { echo "OMCI agent is not operational"; return 1; }
+		[ "${al:-0}" = 0 ] || { echo "optical alarms active (bosa-alarms=$al)"; return 1; }
+	fi
+	# The PPE writes VLAN tags with PCP 0. Refuse if any VLAN device maps
+	# skb priorities to a non-zero 802.1p value (software path would differ).
+	for f in /proc/net/vlan/*; do
+		[ -f "$f" ] || continue
+		[ "${f##*/}" = config ] && continue
+		if awk '/EGRESS priority mappings:/{sub(/.*mappings:/,""); if ($0 ~ /[0-9]+:[1-7]/) bad=1} END{exit !bad}' "$f"; then
+			echo "VLAN ${f##*/} has a non-zero egress 802.1p mapping; HW path would send PCP 0"
+			return 1
+		fi
+	done
+	return 0
+}
+
+do_off() {
+	# Kernel first: unbinds all HW flows immediately, before the firewall.
+	[ -w "$PARAMS/en7523_hw_offload" ] && echo 0 > "$PARAMS/en7523_hw_offload"
+	if [ "$(fw_hw)" = 1 ]; then
+		set_fw 1 0
+		return 0	# firewall config changed
+	fi
+	return 1
 }
 
 do_apply() {
-	boot="$1"
-
-	if [ ! -d "$PARAMS" ] || [ ! -e "$PARAMS/en7523_hw_offload" ]; then
-		log "kernel has no en7523_hw_offload parameter; keeping software datapath"
-		[ "$(fw_hw)" = 1 ] && set_fw 1 0
-		return 0
+	# Only "apply boot" exists: HW NAT is never restored automatically.
+	if do_off; then
+		log "boot: HW NAT forced off and firewall flow_offloading_hw reset to 0"
+		[ "$1" = boot ] || /etc/init.d/firewall reload >/dev/null 2>&1
 	fi
-
-	if [ "$(uget enabled)" != 1 ]; then
-		wparam en7523_hw_offload 0
-		if [ "$(fw_hw)" = 1 ]; then
-			log "HW offload disabled: forcing firewall flow_offloading_hw=0"
-			set_fw 1 0
-			[ -z "$boot" ] && /etc/init.d/firewall reload >/dev/null 2>&1
-		fi
-		return 0
-	fi
-
-	wparam en7523_offload "$(compute_mask)"
-	wparam en7523_gpon_dir "$(compute_dir)"
-	wparam en7523_hw_offload 1
-	if [ "$(fw_hw)" != 1 ]; then
-		set_fw 1 1
-	fi
-	log "EN7523 HW offload enabled (mask=$(rparam en7523_offload) gpon_dir=$(rparam en7523_gpon_dir))"
-	[ -z "$boot" ] && /etc/init.d/firewall reload >/dev/null 2>&1
 	return 0
 }
 
 do_disable() {
-	# Kernel first: unbinds all HW flows immediately, before UCI/firewall.
-	[ -w "$PARAMS/en7523_hw_offload" ] && echo 0 > "$PARAMS/en7523_hw_offload"
-	uci -q set gw040ns_accel.main.enabled=0
-	uci -q commit gw040ns_accel
-	set_fw 1 0
+	do_off
 	/etc/init.d/firewall reload >/dev/null 2>&1
 	log "EN7523 HW offload disabled (software flow offload kept). Reboot for the exact v1.2.0 datapath."
 }
 
 do_enable() {
-	uci -q set gw040ns_accel.main.enabled=1
-	uci -q commit gw040ns_accel
-	do_apply
-	echo "Run 'gw040ns-accel validate' after generating traffic."
+	reason=$(preflight) || { log "enable refused: $reason"; return 1; }
+
+	wparam en7523_offload "$(compute_mask)" || return 1
+	wparam en7523_gpon_dir 1 || return 1
+	wparam en7523_hw_offload 1 || return 1
+	set_fw 1 1
+	if ! /etc/init.d/firewall reload >/dev/null 2>&1 ||
+	   ! nft list flowtables 2>/dev/null | grep -q "flags offload"; then
+		log "firewall did not accept the offload flowtable; rolling back"
+		do_disable
+		return 1
+	fi
+	log "EN7523 HW offload enabled for this boot only (mask=$(rparam en7523_offload), upstream only)"
+	echo "Run 'gw040ns-accel validate' after generating traffic. It will be off again after the next reboot."
 }
 
 do_status() {
@@ -112,7 +129,6 @@ do_status() {
 		. /usr/share/libubox/jshn.sh
 		json_init
 		json_add_boolean available "$([ -e "$PARAMS/en7523_hw_offload" ] && echo 1 || echo 0)"
-		json_add_string enabled_uci "$(uget enabled)"
 		json_add_string hw_offload "$(rparam en7523_hw_offload)"
 		json_add_string offload_mask "$(rparam en7523_offload)"
 		json_add_string gpon_dir "$(rparam en7523_gpon_dir)"
@@ -130,7 +146,7 @@ do_status() {
 	fi
 
 	echo "available        : $([ -e "$PARAMS/en7523_hw_offload" ] && echo yes || echo no)"
-	echo "uci enabled      : $(uget enabled)"
+	echo "persistent       : no (always off after boot)"
 	echo "en7523_hw_offload: $(rparam en7523_hw_offload)"
 	echo "en7523_offload   : $(rparam en7523_offload)"
 	echo "en7523_gpon_dir  : $(rparam en7523_gpon_dir)"
@@ -182,7 +198,7 @@ do_validate() {
 		rd=$(dbg_get gpon_revalidate_drop)
 		[ "${rd:-0}" = 0 ] && ok "No GPON flows dropped on revalidation" || note "GPON revalidate drops: $rd (service changed or not resolvable)"
 		pr=$(dbg_get gpon_pcp_reject); lm=$(dbg_get gpon_lookup_miss)
-		echo "  software-fallback reasons: pcp_reject=${pr:-0} lookup_miss=${lm:-0} dir_reject=$(dbg_get gpon_dir_reject) gated=$(dbg_get replace_gated)/$(dbg_get commit_gated)"
+		echo "  software-fallback reasons: pcp_reject=${pr:-0} lookup_miss=${lm:-0} dir_reject=$(dbg_get gpon_dir_reject) ingress_reject=$(dbg_get ingress_reject) gated=$(dbg_get replace_gated)/$(dbg_get commit_gated)"
 	fi
 
 	errs=$(dmesg 2>/dev/null | grep -ciE "Timeout committing SRAM|Failed to prepare FOE|tx timeout|NETDEV WATCHDOG|dma.*(error|fail)|hung_task|blocked for more than")
@@ -209,8 +225,9 @@ case "$1" in
 	disable) do_disable ;;
 	validate) do_validate ;;
 	apply) do_apply "$2" ;;
+	preflight) r=$(preflight) && echo "preflight OK" || { echo "preflight FAILED: $r"; exit 1; } ;;
 	*)
-		sed -n '3,12p' "$0" | sed 's/^# \{0,1\}//'
+		sed -n '3,13p' "$0" | sed 's/^# \{0,1\}//'
 		exit 1
 		;;
 esac
