@@ -6,7 +6,7 @@ All Pull Request packages below are prepared with authentic DCO sign-off:
 > [!IMPORTANT]
 > **Phase 3 Status — Forks Created, PR #0 Pushed & Ready, Remaining PRs Held**
 > - Forks exist on GitHub: [`gianguyen14/firmware-utils`](https://github.com/gianguyen14/firmware-utils) (`master` @ `ee373272424c`) and [`gianguyen14/openwrt`](https://github.com/gianguyen14/openwrt) (`main` @ `2d24f29baa2b`).
-> - **PR #0 branch pushed**: [`gianguyen14/firmware-utils:add-mkvnpt-hdr2`](https://github.com/gianguyen14/firmware-utils/tree/add-mkvnpt-hdr2) (`6bc6a39`), NOT yet opened on `openwrt/firmware-utils`.
+> - **PR #0 submitted**: [`openwrt/firmware-utils#104`](https://github.com/openwrt/firmware-utils/pull/104) from [`gianguyen14/firmware-utils:add-mkvnpt-hdr2`](https://github.com/gianguyen14/firmware-utils/tree/add-mkvnpt-hdr2) (`6bc6a39`).
 > - **PR #1–#7 are NOT pushed or submitted in bulk.** Unrelated driver changes inside PR #3, #5, and #6 have been split into **15 independent commits** (`0001`..`0015`) in [`../openwrt-2d24f29-commits/`](../openwrt-2d24f29-commits/).
 > - Do **not** add `Tested-by:` tags for hardware tests that have not been executed on the `openwrt@2d24f29baa2b` (Linux `6.18.68`) base-board build.
 

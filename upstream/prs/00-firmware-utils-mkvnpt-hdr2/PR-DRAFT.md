@@ -6,7 +6,7 @@
 - **Patch file**: [`0001-mkvnpt-hdr2-add-tool-for-VNPT-EcoNet-HDR2-firmware-i.patch`](0001-mkvnpt-hdr2-add-tool-for-VNPT-EcoNet-HDR2-firmware-i.patch)
 - **License**: `GPL-2.0-only`
 - **Author / Committer / DCO**: `Gia Nguyen <truongphamgianguyen@chilanggialai.edu.vn>`
-- **Submission status**: **Ready for submission (NOT yet opened on `openwrt/firmware-utils`)**
+- **Submission status**: **OPEN** — [openwrt/firmware-utils#104](https://github.com/openwrt/firmware-utils/pull/104) (`MERGEABLE`)
 
 ---
 
