@@ -14,9 +14,17 @@ labels: bug
 A clear and concise description of the issue.
 
 ## Diagnostics
-Please attach the output of:
+
+> [!WARNING]
+> **Tuyệt đối không công khai thông tin nhạy cảm** trước khi dán log lên GitHub:
+> - GPON Serial Number / SLID
+> - Tài khoản / mật khẩu PPPoE
+> - Địa chỉ MAC cá nhân / WPS PIN
+> - Dữ liệu hiệu chuẩn Wi-Fi/quang (`reservearea`), `romfile`, hoặc bản dump MTD cá nhân
+
+Please attach the sanitized output of:
 ```sh
 gw040ns-validate
-omcictl status
+omcictl status | sed 's/serial:.*/serial: [REDACTED]/'
 dmesg | tail -n 50
 ```
