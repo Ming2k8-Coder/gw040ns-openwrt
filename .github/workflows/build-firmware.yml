@@ -129,7 +129,7 @@ jobs:
         run: bash scripts/package-release.sh release-assets
 
       - name: Upload verified SHA256SUMS artifact
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b7c5fd7635ed4a78b3 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: gw040ns-sha256sums
           path: release-assets/SHA256SUMS
