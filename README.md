@@ -11,7 +11,7 @@
 
 Firmware **OpenWrt (Linux 6.18.54)** hoàn chỉnh cho GPON ONT **VNPT iGate GW040-NS (V1)** — đã xác minh **GPON O5 + OMCI `generic` + PPPoE IPv4/IPv6** trên phần cứng thật (`gw040ns-validate`: `PASS=9, WARN=0, FAIL=0`).
 
-[Tải Firmware](#-tải-firmware-v120-gw040ns) · [Phần cứng](#-thông-số-phần-cứng) · [Cài đặt nhanh](#-thiết-lập-nhanh-gpon--pppoe-vnpt) · [Tài liệu](docs/hardware-and-flash.md)
+[Tải Firmware](#-tải-firmware-v120-gw040ns) · [Phần cứng](#-thông-số-phần-cứng) · [Cài đặt nhanh](#-thiết-lập-nhanh-gpon--pppoe-vnpt) · [Changelog](CHANGELOG.md) · [Tài liệu](docs/hardware-and-flash.md)
 
 </div>
 
@@ -43,31 +43,6 @@ Firmware **OpenWrt (Linux 6.18.54)** hoàn chỉnh cho GPON ONT **VNPT iGate GW0
 | **Wi-Fi 6** | MediaTek **MT7916** AX3000 DBDC (`pcie0`) | ✅ `mt7915e` + EEPROM `+0x4c000` |
 | **Quang GPON** | **EN7571** BoB (I2C `0x70`) + xPON MAC/PHY | ✅ **O5 + OMCI + PPPoE** + R10 fail-closed |
 | **LEDs & Nút** | 4 GPIO LEDs + 2 Wi-Fi LEDs + 3 nút | ✅ `gw040ns-gpon-guard` + `mt76` |
-
----
-
-## 🛡️ An toàn & Tối ưu Dataplane
-
-- **Fail-closed quang học (R9/R10):** Giữ laser tắt nếu thiếu calibration EN7571 (`+0x140477`) hoặc chưa có GPON Serial; tự khóa TX khi cảnh báo công suất/bias cao.
-- **Boot an toàn (`START=99`):** `en7523_allow_ext_preamble=0` lúc boot để LAN/SSH/LuCI luôn lên trước; crash-sentinel 15 giây tự chuyển Safe Mode nếu treo.
-- **Bảo vệ `/overlay`:** Tự chuyển `ramoverlay` nếu JFFS2 lỗi I/O sau mất điện đột ngột — không xóa cấu hình người dùng.
-- **Chống deadlock Flowtable:** Từ chối `TC_SETUP_BLOCK` trên `eth1` (`flow_offloading=1`, `flow_offloading_hw=0`).
-
-<details>
-<summary><b>Chi tiết tối ưu Dataplane (<code>950-32</code>..<code>950-39</code>)</b></summary>
-
-| Patch | Tối ưu | Xác minh |
-| :--- | :--- | :--- |
-| `950-32` | Khởi tạo GPON S1 Sleep Window (`0x3a8=0xffffffff`) | Phần cứng |
-| `950-33` | Sửa bucket shift WAN egress trTCM (`CBS=5`, `PBS=6`) | Phần cứng |
-| `950-34` | Xuất 6 thanh ghi QDMA/PSE qua `ethtool -S eth1` | Phần cứng |
-| `950-35` | WAN BQL `min_limit=32768`, cô lập OMCI `skip_bql`, `dma_wmb()` | Phần cứng |
-| `950-36` | Per-subqueue TX completion batching ngoài `q->lock` | Phần cứng + C test |
-| `950-37` | GPON service classifier **RCU O(1)** (`vid_map[0..4095]`) | Phần cứng + C test |
-| `950-38` | Chuyển 25 TX counters sang per-CPU `u64_stats_sync` | Phần cứng |
-| `950-39` | `dma_sync_single_for_cpu` đúng độ dài gói RX (~90% ít invalidation hơn) | Phần cứng |
-
-</details>
 
 ---
 
