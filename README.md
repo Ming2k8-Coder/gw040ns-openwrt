@@ -1,5 +1,11 @@
 <div align="center">
 
+<p>
+  <img src="docs/assets/gw040ns-logo.png" alt="VNPT iGate GW040-NS" height="110" />
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="https://openwrt.org/_media/logo.png" alt="OpenWrt" height="72" />
+</p>
+
 # VNPT iGate GW040-NS — OpenWrt (`EN7523` + `EN7571`)
 
 **Tiếng Việt** · [English](README.en.md)
