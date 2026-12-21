@@ -1,6 +1,7 @@
 # EN7523 hardware acceleration (v1.3.0-gw040ns)
 
-Status: **experimental, disabled by default, not validated on physical hardware.**
+Status: **experimental (v1.3.0-exp2), disabled by default, not validated on
+physical hardware.**
 v1.3.0 adds host-programmed PPE flow offload for LAN↔GPON traffic (patch
 `950-40`). With the switch off (the default), v1.3.0 forwards traffic exactly
 like v1.2.0.
@@ -205,21 +206,52 @@ safe (LAN). Nothing new was found to justify touching GPON TX.
   - While off, the driver refuses `FLOW_CLS_REPLACE` and xPON tc/flowtable
     binds (950-31 behaviour), and never initialises the PPE.
   - `DESTROY`, `STATS` and `UNBIND` always pass.
-  - Writing `0` at runtime schedules a work item that marks every bound FOE entry
-    INVALID. Every BIND commit is refused afterwards.
+  - Writing `0` at runtime is **synchronous and fail-closed** (see *Engine gate*
+    below): the write returns only after the PPE engine is stopped and the whole
+    FOE table has been wiped and read back. If that read-back fails, the write
+    returns an error and the PPE stays off until reboot.
 - **No NPU, no `request_module()`** on EN7523. The 950-31 D-state hang happened
   while hardware offload was being set up on `eth1`. The old code called
   `request_module("airoha-npu")` from the flowtable workqueue while holding
   `flow_offload_mutex`, once per flow. That is the most likely cause, but it was
   **not reproduced**.
 - **Revalidation.** Every BIND commit of a GPON-egress entry (PSE port GDM2 with
-  PSE_QOS) re-resolves the service. If the service changed, the entry is rewritten
-  (CHANNEL, QID, GEM). If it is gone, the entry stays unbound (software path).
-- **OMCI reprovisioning.** Any service-table rebuild queues a work item that
-  unbinds every GPON-egress hardware flow.
-  - The lock order is always `ppe_lock → xpon_service_lock`. The service path
-    only calls `schedule_work()`.
-  - The work item drops `ppe_lock` every 256 entries.
+  PSE_QOS) re-resolves the service. A new entry gets the current CHANNEL, QID and
+  GEM. If the service is gone, the entry stays unbound (software path). If the
+  GEM or T-CONT changed under an entry that is **live** in the table, it is not
+  rewritten in place: the commit is refused and the engine gate stops the PPE.
+- **Engine gate (exp2, fail-closed).** The events listed below first clear
+  `PPE_GLO_CFG_EN`. Clearing it is safe in atomic context and uses
+  `en7523_gate_lock`, a leaf spinlock that takes no other lock:
+  - disable;
+  - `en7523_gpon_dir=0`;
+  - leaving O5;
+  - an OMCI service-table rebuild;
+  - a GEM/T-CONT change under a live entry.
+
+  With the engine off the PPE does no lookups at all. This is the v1.2.0
+  hardware state: FE reset leaves it off, and v1.2.0 runs with LAN GDM
+  forwarding to PPE1 and the engine off. Every BIND commit is refused while
+  the engine is stopped. Then, in process context:
+  1. Wait for `PPE_GLO_CFG_BUSY` to clear, then wait 1–2 ms more.
+  2. Zero **every** entry:
+     - SRAM entries are read back from the PPE, not from the host shadow,
+       and rewritten through the SRAM port;
+     - DRAM entries are zeroed in the coherent table.
+  3. Read everything back independently, up to 3 tries.
+  4. Restart the engine only if offload is still on and no newer stop request
+     arrived during the wipe (generation counter).
+
+  If anything is still live after the third read-back, `fault` latches:
+  - the engine stays off until reboot;
+  - enabling returns `-EIO`;
+  - the log shows `dev_crit`.
+
+  Writing `1` again wipes and verifies once more before restarting the engine.
+  - Lock order:
+    `flow_offload_mutex → en7523_flush_mutex → ppe_lock → xpon_service_lock`.
+  - The OMCI and link paths take only the leaf gate lock and call
+    `schedule_work()`.
 - **Upstream only.** `airoha_ppe_flow_offload_replace()` accepts a flow only when
   its ingress device is an airoha LAN GDM port, either directly or through a DSA
   user port. Everything else stays on the CPU path: GPON→LAN, PPPoE or VLAN over
@@ -227,13 +259,16 @@ safe (LAN). Nothing new was found to justify touching GPON TX.
   isolation of `950-30`.
   `airoha_eth.en7523_gpon_dir` accepts only `0` and `1`; writing `2` returns `-EINVAL`.
 - **No O5, no binding.** A GPON-egress bind is refused without carrier. Leaving
-  O5 queues the same flush as an OMCI service change.
+  O5 stops the engine at once, in the link callback itself.
 - **Safe rewrite.** On EN7523, committing over a bound entry first sets it to
-  INVALID (`wmb()`) and then writes the new data. The flush walks the table twice
-  so that a hardware `ib1` write-back cannot leave an entry bound.
+  INVALID (`wmb()`) and then writes the new data.
   The flow-kind mask `airoha_eth.en7523_offload` is unchanged.
 - **Telemetry** in `debugfs ppe/en7523_accel`:
-  - state: `ready`, `bound`, `bound_gpon_upstream`
+  - state: `ready`, `engine` (live `PPE_GLO_CFG_EN`), `quiesced`, `fault`,
+    `last_stale`, `bound`, `bound_gpon_upstream`. Bound entries in SRAM are
+    counted by reading SRAM back from the hardware.
+  - gate: `quiesce_events`, `commit_quiesced`, `flush_verify_fail`,
+    `engine_busy_timeout`
   - refusals: `replace_gated`, `commit_gated`, `gpon_lookup_miss`,
     `gpon_pcp_reject`, `gpon_dir_reject`, `ingress_reject`
   - revalidation: `gpon_revalidate_update`, `gpon_revalidate_drop`
@@ -249,12 +284,39 @@ extended-preamble gate, and the dual-slot layout.
 
 ```sh
 gw040ns-accel status          # switches, PPE state, counters
-gw040ns-accel preflight       # O5, OMCI, optical alarms, VLAN 802.1p mapping check
+gw040ns-accel preflight       # fail-closed checks only (list below)
 gw040ns-accel enable          # this boot only: pre-checks, kernel switch, flow_offloading_hw=1, fw reload
                               # (rolls back by itself if fw4 rejects the offload flowtable)
 gw040ns-accel validate        # PASS/WARN/FAIL report (run after some WAN traffic)
-gw040ns-accel disable         # immediate: unbind HW flows, flow_offloading_hw=0, fw reload
+gw040ns-accel disable         # stops the PPE and wipes it (kernel-verified), flow_offloading_hw=0, fw reload
 ```
+
+**Pre-checks (exp2: fail-closed).** If a value cannot be read, the check
+counts as failed. In exp1 a missing `omcictl` skipped every GPON check, and a
+missing `bosa-alarms` line read as 0. `enable` refuses unless all of these hold:
+
+- the kernel has 950-40 and no PPE `fault` is latched;
+- no `gw040ns-gpon-guard` safe mode, crash sentinel or RAM-overlay fallback;
+- `omcictl status` runs and reports:
+  - `state: 5`;
+  - `agent-operational: 1`;
+  - `fake-omci: 0`;
+  - `bosa-alarms: 0`;
+  - a numeric `ifindex`;
+- EN7571 diag reads exactly `ready: 1 (tx_enabled=1 tx_fault=0 i2c_failed=0)`.
+  This is the R10 TX gate state.
+- the GPON netdev with that ifindex exists and has carrier;
+- every VLAN device can be inspected and has no non-zero egress 802.1p mapping;
+- no shaping qdisc (cake, htb, hfsc, tbf, drr, qfq, ingress, clsact) on a WAN
+  device, because the PPE would bypass it.
+
+**Disable is verified.** `disable` (and `apply boot`) report success only when
+all of these hold:
+- the kernel accepted `en7523_hw_offload=0`;
+- debugfs shows `engine 0`, `bound 0` and `fault 0`.
+
+Otherwise the command prints `FAIL-CLOSED`, still resets
+`flow_offloading_hw`, exits non-zero and tells you to reboot.
 
 LuCI: **Network → Hardware Acceleration**.
 
@@ -271,8 +333,8 @@ LuCI: **Network → Hardware Acceleration**.
 
 **Rollback levels:**
 
-1. `gw040ns-accel disable`: runtime, no reboot. The PPE stays in pass-through
-   until the next reboot.
+1. `gw040ns-accel disable`: runtime, no reboot. The PPE engine is stopped and
+   the table is empty (kernel-verified) until it is enabled again or the next reboot.
 2. Reboot, or a power loss or crash: HW NAT is **always off after boot**. The
    exact v1.2.0 datapath is back and the PPE is not initialised. There is no
    persistent "enabled" option at all.
@@ -298,7 +360,15 @@ default is off, so LAN, SSH, LuCI and failsafe keep the v1.2.0 behaviour.
   when the PPE reports them to the CPU again. Each rebind is revalidated against
   the current service table. After a runtime disable, nothing is rebound.
 - **802.1p:** the PPE inserts the WAN VLAN tag with PCP 0. `gw040ns-accel enable`
-  refuses to switch on if any VLAN device has a non-zero egress priority mapping.
+  refuses to switch on if any VLAN device has a non-zero egress priority mapping,
+  or if a VLAN device cannot be inspected.
+- **Shaping:** `enable` refuses while a shaping qdisc is on a WAN device
+  (SQM/QoS would be bypassed).
+- **Every engine stop drops all hardware flows**, not only GPON ones: after an
+  O5 loss or OMCI change, every flow goes through the CPU until the PPE reports
+  it again. This is deliberate. It is simpler to verify than a selective
+  flush. An OMCI rebuild that leaves the service mapping unchanged does not
+  stop the PPE.
 - PPPoE over GPON stores the GEM in `l2.etype` and relies on IB1.PPPOE for the
   PPPoE header, as the DSA path does. This is copied from stock and has not been
   validated on hardware.
@@ -316,7 +386,7 @@ default is off, so LAN, SSH, LuCI and failsafe keep the v1.2.0 behaviour.
 
 ---
 
-## 10. Safety audit of 950-40 (v1.3.0-exp1)
+## 10. Safety audit of 950-40 (v1.3.0-exp1, updated for exp2)
 
 Every finding below comes from reading the patched source. None of it has been
 tested on hardware.
@@ -328,18 +398,86 @@ tested on hardware.
 | Endianness | LE ARMv7 host, LE FE registers; MAC fields use `get_unaligned_be*` as upstream | OK |
 | DMA coherency | FOE table is coherent (uncached on ARMv7); `wmb()` before `ib1`; no PPE DRAM cache register in this tree | OK [INFERRED: no cache] |
 | Bind ordering | upstream wrote data with the old BIND still set | **fixed**: INVALID + `wmb()` first |
-| Flush race | HW `ib1` timestamp write-back could resurrect BIND | **mitigated**: two passes 2–4 ms apart |
+| Flush race | HW `ib1` timestamp write-back could resurrect BIND | exp1: two passes 2–4 ms apart (time-based only). **exp2: engine stopped first**, wait for BUSY, wipe, read back; re-wipe on enable |
+| Async disable | exp1: `=0` scheduled a work item and returned while entries could still forward | **fixed (exp2)**: synchronous stop + wipe + read-back; error return; `fault` latch |
+| SRAM invalidation | exp1 trusted the host shadow of SRAM entries | **fixed (exp2)**: SRAM read back from the PPE, every entry rewritten, verified |
+| Service change window | exp1: stale GEM entries kept forwarding until the work item ran | **fixed (exp2)**: engine stopped inside the service-table update (leaf lock), before the OMCI path returns |
+| Live GEM rewrite | exp1 rewrote a live entry's GEM in place | **fixed (exp2)**: refused + engine stop + wipe |
+| Preflight | exp1: missing `omcictl` skipped GPON checks; missing `bosa-alarms` read as 0; unreadable VLAN skipped | **fixed (exp2)**: fail-closed, plus R10 diag, carrier, guard safe mode, fake-OMCI and shaping checks |
 | Lock order | `ppe_lock(bh) → xpon_service_lock(bh)`; service/link paths only `schedule_work()`; `flow_offload_mutex` never under either | OK |
 | RTNL | no RTNL taken; ingress lookup uses `dev_get_by_index_rcu` under RCU | OK |
 | GEM/T-CONT IPv4 | CHANNEL/QID in `ipv4.data@40`, GEM in `l2.etype@46` | matches stock |
 | GEM/T-CONT IPv6 | `ipv6.data@40`, `ib2@44`, `etype@50` | matches stock (IPv6 off by default) |
 | OMCI change | service rebuild → flush GPON entries; every rebind re-resolved | OK |
-| O5 loss | was not handled | **fixed**: link-down flush + bind refused without carrier |
+| O5 loss | was not handled | **fixed**: bind refused without carrier; exp2 stops the engine in the link callback |
 | PPPoE reconnect / VLAN change | netdev teardown removes the nft flows (`FLOW_CLS_DESTROY`); new flows are revalidated | OK (standard flowtable) |
 | Downstream | ingress check by ifindex only matched the raw xPON netdev | **fixed**: LAN ingress allow-list, downstream impossible |
 | 802.1p | HW tags with PCP 0 | **guarded** in `enable` pre-check |
 | Firewall | only established flows that fw4 already accepted are offered; no change to rules | OK |
 | OMCI/PLOAM | CPU-generated, never forwarded flows, never offloaded | OK |
 | Fallback | every refusal returns `-EOPNOTSUPP` → nft keeps the software flow | OK |
-| Optical safety | `airoha_xpon.c`, `airoha_ploam.c` and `airoha_gpon_omci.c` are not touched; in `airoha_eth.c` the xPON link notifier only gains a `schedule_work()` | unchanged |
+| Optical safety | `airoha_xpon.c`, `airoha_ploam.c` and `airoha_gpon_omci.c` are not touched; in `airoha_eth.c` the xPON link and service paths only gain a call that clears `PPE_GLO_CFG_EN` and queues work | unchanged |
+
+### 10.1 How the races were tested (exp2)
+
+- `tests/model_ppe_gate.py` checks the engine-gate protocol exhaustively,
+  over every interleaving of these agents:
+  - two BIND commits;
+  - an OMCI service change;
+  - an O5 loss;
+  - a disable followed by a re-enable;
+  - the flush work item;
+  - an adversarial PPE that can latch an entry and write the whole entry back
+    late.
+
+  It checks two invariants:
+  - **I1:** the PPE never forwards on a stale GEM, nor without carrier.
+  - **I2:** after a successful disable, the PPE forwards nothing.
+
+  Results:
+  - exp2 holds in all 32,004 reachable states.
+  - The exp1 protocol violates I2. This shows the checker can find faults.
+  - Mutation testing removed each exp2 protection in turn. Removing either the
+    engine stop or the BUSY wait gives a violation. The other protections are
+    defence in depth under the model.
+  - The model checks the protocol at lock granularity. **It is not the C code.**
+- `tests/test_accel_preflight.sh` runs the real `gw040ns-accel` (busybox ash,
+  or dash in CI) against a fake device: `omcictl`, EN7571 diag, sysfs, VLAN proc
+  files and PPE debugfs. It covers 33 cases.
+  - Every pre-check fails closed.
+  - `disable` only reports success after kernel confirmation.
+  - The same suite run against the exp1 script fails 25 of 33 cases.
+- `tests/test_accel_safety.sh` checks the static invariants of the patch and the
+  init script.
+- The driver builds with `-Werror` in a clean kernel build. No lockdep or KCSAN
+  run was possible: this hardware cannot be emulated.
+
+## 11. Remaining hardware-only uncertainties
+
+None of these can be settled without the modem:
+
+1. **`PPE_GLO_CFG_EN` clear = full stop.** This assumes clearing the bit stops
+   every lookup and that the PPE then passes packets to the CPU.
+   - In favour: v1.2.0 runs with the bit at 0 and LAN GDM forwarding set to
+     PPE1.
+   - Untested: clearing the bit **while traffic is flowing**.
+2. **`PPE_GLO_CFG_BUSY` (bit 31) semantics on EN7523.** The model shows that
+   waiting for in-flight write-backs is load-bearing for the service-change
+   path, where the engine is restarted right after the wipe. If BUSY does not
+   cover them, a late write-back can still resurrect an entry; the extra
+   1–2 ms only narrows that window.
+   - The disable→enable path does not depend on BUSY: enable re-wipes first.
+   - `engine_busy_timeout` counts BUSY polls that never cleared.
+3. **PPE write-back width.** The model assumes the worst case, that the PPE may
+   write back the whole entry. The real PPE probably writes back only `ib1`.
+   Either way, nothing writes back while the engine is off.
+4. **SRAM read/write port (`REG_PPE_RAM_CTRL`).** It is used for read-back with
+   the engine stopped. Stock and upstream use it while running.
+5. **Stopping and restarting the engine at runtime** is not done by stock
+   `hw_nat.ko`, which keeps the PPE running. Two things are unknown:
+   - whether any PPE state other than the FOE table (for example the hash
+     seed or the bind rate) needs re-initialisation;
+   - whether frequent stops (OMCI churn) hurt throughput.
+6. Everything in §9: the GEM/T-CONT QDMA hardware-forward path, PPPoE, and
+   IPv6.
 

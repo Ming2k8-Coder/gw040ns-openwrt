@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# v1.3.0-exp1: invariants of the experimental EN7523 PPE offload (950-40).
+# v1.3.0-exp2: invariants of the experimental EN7523 PPE offload (950-40).
 # HW NAT must be off by default, never persistent across boot, upstream only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -20,6 +20,16 @@ grep -q 'if (was_up && !new_state.link)' "$P"
 # 4. 64-byte FOE stride pinned
 grep -q 'PPE_ENTRY_SIZE == 80' "$P"
 grep -q 'static_assert(PPE_ENTRY_SIZE == 64);' "$P"
+# 4b. Fail-closed engine gate (exp2): stop PPE_GLO_CFG_EN in atomic context,
+#     synchronous verified wipe on disable, latched fault, re-wipe on enable
+grep -q '^+static void airoha_ppe_en7523_quiesce(struct airoha_ppe \*ppe)$' "$P"
+grep -q 'airoha_fe_clear(eth, REG_PPE_GLO_CFG(i),' "$P"
+grep -q '^+		return airoha_ppe_en7523_sync_flush();$' "$P"
+grep -q 'WRITE_ONCE(ppe->en7523_fault, true);' "$P"
+grep -q 'READ_ONCE(ppe->en7523_quiesced)' "$P"
+grep -q 'airoha_ppe_en7523_count_live(ppe)' "$P"
+grep -q '^+		airoha_ppe_en7523_quiesce(ppe);$' "$P"
+! grep -q 'airoha_ppe_en7523_schedule_flush' "$P"
 # 5. 950-40 must not touch optical / PLOAM / OMCI sources
 ! grep -qE '^\+\+\+ b/drivers/net/ethernet/airoha/airoha_(xpon|ploam|gpon_omci)\.c' "$P"
 
@@ -48,8 +58,9 @@ UCI
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/logger"
 chmod +x "$T/bin/uci" "$T/bin/logger"
 sed "s#^PARAMS=.*#PARAMS=$T/params#" "$B/usr/sbin/gw040ns-accel" > "$T/accel"
-FW="$T/fw_hw" PATH="$T/bin:$PATH" sh "$T/accel" apply boot >/dev/null
+printf 'ready 0\nengine 0\nbound 0\nfault 0\n' > "$T/dbg"
+FW="$T/fw_hw" GW040NS_ACCEL_DBG="$T/dbg" PATH="$T/bin:$PATH" sh "$T/accel" apply boot >/dev/null
 [ "$(cat "$T/params/en7523_hw_offload")" = 0 ]
 [ "$(cat "$T/fw_hw")" = 0 ]
 
-echo "[PASS] EN7523 HW NAT: default off, non-persistent, upstream-only, O5-gated, 64-byte FOE, optical code untouched"
+echo "[PASS] EN7523 HW NAT: default off, non-persistent, upstream-only, O5-gated, fail-closed engine gate, 64-byte FOE, optical code untouched"

@@ -16,13 +16,13 @@ Changes:
  2. Master switch airoha_eth.en7523_hw_offload (default 0). With 0 the
     datapath is identical to v1.2.0: no PPE init, FLOW_CLS_REPLACE refused,
     xPON tc/flowtable bind refused (950-31 semantics kept). UNBIND/DESTROY
-    are always allowed. Writing 0 at runtime unbinds all HW flows at once.
+    are always allowed. Writing 0 is synchronous and fail-closed (see 9).
  3. GPON upstream FOE entries mirror the CPU-path QDMA TX message:
     CHANNEL=T-CONT, QID=queue, IB2.PSE_PORT=GDM2, IB2.PSE_QOS, SP_TAG=GEM.
     VLANs whose service depends on PCP are refused (software path).
  4. Every BIND commit re-resolves the GPON service and refuses GPON
     egress without carrier (not O5). An OMCI service change or leaving O5
-    unbinds all GPON-egress HW flows (work item, no lock inversion).
+    stops the PPE engine immediately (see 9).
  5. Upstream only. replace() accepts a flow only when its ingress device
     is an airoha LAN GDM port (directly or via a DSA user port); GPON->LAN,
     PPPoE/VLAN-over-WAN, Wi-Fi and unknown ingress stay on the CPU path,
@@ -36,8 +36,26 @@ Changes:
     the FOE offsets used for GPON metadata with static_assert().
  8. EN7523 commit retires a currently bound entry (ib1 -> INVALID, wmb)
     before rewriting it, so the PPE never forwards with a half-updated
-    GEM/T-CONT. The flush walks the table twice so a concurrent hardware
-    ib1 write-back cannot leave an entry bound.
+    GEM/T-CONT. A GEM/T-CONT change under a live binding is never
+    rewritten in place: it triggers the engine stop of 9 instead.
+ 9. Fail-closed engine gate (exp2). Disable, gpon_dir=0, leaving O5, an
+    OMCI service-table rebuild or a GEM/T-CONT change first clears
+    PPE_GLO_CFG_EN (atomic context, leaf spinlock): the PPE stops all
+    lookups, which is the v1.2.0 hardware state where it never forwards,
+    and every BIND commit is refused. Then, in process context, the whole
+    FOE table is zeroed (SRAM read back from the PPE and rewritten through
+    the SRAM port, DRAM in the coherent table) with no hardware write-back
+    possible, and verified by an independent read-back. The engine is
+    restarted only if offload is still on and no newer stop request came
+    in. If the read-back finds anything live the engine is latched off
+    until reboot and enabling fails with -EIO. Writing en7523_hw_offload=0
+    or en7523_gpon_dir=0 does this synchronously and returns the result;
+    writing 1 again wipes and verifies once more before restarting the
+    engine. Lock order: flow_offload_mutex -> en7523_flush_mutex ->
+    ppe_lock -> xpon_service_lock; en7523_gate_lock is a leaf. A service
+    table rebuild that leaves the mapping unchanged does not stop the PPE.
+    debugfs adds engine/quiesced/fault/last_stale and counts bound entries
+    from SRAM read back from the hardware.
 
 No change to R10 optical safety, rogue-ONU latch, TX gate, PLOAM/OMCI,
 AES, BIP, DBA or the extended-preamble gate. OMCI/PLOAM never enter the
@@ -45,7 +63,7 @@ nftables flowtable, so they are never offloaded.
 
 diff -urN a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
 --- a/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 12:35:36.560708552 +0700
-+++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-20 15:00:51.920510067 +0700
++++ b/drivers/net/ethernet/airoha/airoha_eth.c	2026-12-21 16:42:05.411410680 +0700
 @@ -725,6 +725,7 @@
  	struct airoha_xpon_link_state new_state;
  	struct airoha_gdm_dev *dev;
@@ -89,15 +107,22 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airo
  		return;
  	}
  
-@@ -4039,6 +4047,7 @@
+@@ -4037,6 +4045,14 @@
+ 	}
+ 
  	rcu_assign_pointer(dev->xpon_service_tbl, tbl);
++	/* 950-40: stop the PPE engine only when the GEM/T-CONT mapping really
++	 * changed (a padding-only difference just costs one extra stop).
++	 */
++	if (!old || old->count != tbl->count ||
++	    old->default_idx != tbl->default_idx ||
++	    memcmp(old->entries, tbl->entries,
++		   tbl->count * sizeof(tbl->entries[0])))
++		airoha_ppe_en7523_xpon_services_changed(dev->eth);
  	if (old)
  		kfree_rcu(old, rcu);
-+	airoha_ppe_en7523_xpon_services_changed(dev->eth);
  }
- 
- static int
-@@ -4137,6 +4146,58 @@
+@@ -4137,6 +4153,58 @@
  	return fallback ? 0 : -ENOENT;
  }
  
@@ -156,7 +181,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airo
  int airoha_eth_xpon_get_tx_info(struct net_device *netdev, bool vlan_valid,
  				u16 vlan_id, bool pcp_valid, u8 pcp,
  				struct airoha_xpon_tx_info *info)
-@@ -5649,7 +5710,15 @@
+@@ -5649,7 +5717,15 @@
  	case TC_SETUP_FT: {
  		struct airoha_gdm_dev *gdev = netdev_priv(dev);
  
@@ -175,7 +200,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airo
  	}
 diff -urN a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
 --- a/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-20 12:35:36.563113629 +0700
-+++ b/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-20 15:00:51.920666736 +0700
++++ b/drivers/net/ethernet/airoha/airoha_eth.h	2026-12-21 16:33:41.859049273 +0700
 @@ -673,6 +673,13 @@
  	bool oam;
  };
@@ -190,7 +215,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airo
  struct airoha_xpon_pcpu_stats {
  	struct u64_stats_sync syncp;
  	u64_stats_t tx_enter;
-@@ -800,6 +807,28 @@
+@@ -800,6 +807,44 @@
  	 */
  	bool offload_setup_done;
  
@@ -201,6 +226,18 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airo
 +	 */
 +	bool en7523_ready;
 +	struct work_struct en7523_flush_work;
++	/* Fail-closed engine gate (950-40 exp2). gate_lock is a leaf lock
++	 * (irqsave, nothing is taken under it). While quiesced the PPE
++	 * engine (PPE_GLO_CFG_EN) is off, i.e. the v1.2.0 hardware state:
++	 * nothing can be forwarded by the PPE and no BIND commit is accepted.
++	 * fault latches until reboot when a flush cannot be verified.
++	 */
++	spinlock_t en7523_gate_lock;
++	struct mutex en7523_flush_mutex;
++	u32 en7523_quiesce_gen;
++	bool en7523_quiesced;
++	bool en7523_fault;
++	u32 en7523_last_stale;
 +	struct {
 +		atomic64_t setup_ok;
 +		atomic64_t replace_gated;
@@ -214,24 +251,30 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airo
 +		atomic64_t gpon_revalidate_drop;
 +		atomic64_t flush_runs;
 +		atomic64_t flushed_entries;
++		atomic64_t quiesce_events;
++		atomic64_t commit_quiesced;
++		atomic64_t engine_busy_timeout;
++		atomic64_t flush_verify_fail;
 +	} en7523_stats;
 +
  	struct dentry *debugfs_dir;
  };
  
-@@ -994,6 +1023,8 @@
+@@ -994,6 +1039,10 @@
  void airoha_ppe_set_mtu(struct airoha_gdm_dev *dev);
  void airoha_ppe_set_cpu_port(struct airoha_gdm_dev *dev, u8 ppe_id, u8 fport);
  bool airoha_ppe_is_enabled(struct airoha_eth *eth, int index);
 +bool airoha_ppe_en7523_xpon_tc_allowed(void);
 +void airoha_ppe_en7523_xpon_services_changed(struct airoha_eth *eth);
++bool airoha_ppe_en7523_engine_on(struct airoha_ppe *ppe);
++void airoha_ppe_en7523_scan(struct airoha_ppe *ppe, u32 *bound, u32 *gpon_up);
  void airoha_ppe_check_skb(struct airoha_ppe_dev *dev, struct sk_buff *skb,
  			  u16 hash, bool rx_wlan);
  int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data);
 diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airoha/airoha_ppe.c
 --- a/drivers/net/ethernet/airoha/airoha_ppe.c	2026-12-20 12:35:36.565279271 +0700
-+++ b/drivers/net/ethernet/airoha/airoha_ppe.c	2026-12-20 15:00:25.754256133 +0700
-@@ -31,6 +31,103 @@
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c	2026-12-21 16:42:05.411745402 +0700
+@@ -31,6 +31,113 @@
  MODULE_PARM_DESC(en7523_offload,
  		 "EN7523 PPE offload mask: 1 IPv4 TCP, 2 IPv4 UDP, 4 IPv6 TCP, 8 IPv6 UDP, 16 L2 bridge");
  
@@ -249,7 +292,8 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 + * Everything here is OFF by default: with en7523_hw_offload=0 the driver
 + * behaves exactly like v1.2.0 (no PPE init, xPON tc offload refused).
 + */
-+static void airoha_ppe_en7523_schedule_flush(void);
++static int airoha_ppe_en7523_sync_flush(void);
++static int airoha_ppe_en7523_engine_resume(void);
 +
 +static bool en7523_hw_offload;
 +
@@ -262,13 +306,22 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +	if (err)
 +		return err;
 +
-+	/* Switching off: unbind every hardware flow right away so traffic
-+	 * returns to the software path without waiting for fw4.
++	/* Writing 0 (also when already 0) is synchronous and fail-closed:
++	 * the PPE engine is stopped, the whole FOE table (SRAM and DRAM) is
++	 * wiped and read back before the write returns. A non-zero return
++	 * means the wipe could not be verified; the engine then stays off
++	 * and a fault is latched until reboot.
 +	 */
-+	if (old && !READ_ONCE(en7523_hw_offload))
-+		airoha_ppe_en7523_schedule_flush();
++	if (!READ_ONCE(en7523_hw_offload))
++		return airoha_ppe_en7523_sync_flush();
 +
-+	return 0;
++	if (!old) {
++		err = airoha_ppe_en7523_engine_resume();
++		if (err)
++			WRITE_ONCE(en7523_hw_offload, false);
++	}
++
++	return err;
 +}
 +
 +static const struct kernel_param_ops en7523_hw_offload_ops = {
@@ -302,7 +355,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +
 +	WRITE_ONCE(en7523_gpon_dir, v);
 +	if (!v)
-+		airoha_ppe_en7523_schedule_flush();
++		return airoha_ppe_en7523_sync_flush();
 +
 +	return 0;
 +}
@@ -335,7 +388,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  /* Serialize airoha_gdm_dev flags, QDMA pointer and PPE CPU port
   * configuration.
   */
-@@ -242,9 +339,16 @@
+@@ -242,9 +349,16 @@
  		switch (eth->soc->version) {
  		case en7523:
  			/**
@@ -353,7 +406,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  			 */
  
  			airoha_fe_rmw(eth, REG_PPE_TB_CFG(i),
-@@ -275,7 +379,8 @@
+@@ -275,7 +389,8 @@
  				      PPE_TB_ENTRY_SIZE_MASK,
  				      FIELD_PREP(PPE_TB_CFG_SEARCH_MISS_MASK, 3) |
  				      FIELD_PREP(PPE_TB_CFG_KEEPALIVE_MASK, 3) |
@@ -363,7 +416,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  				      PPE_TB_CFG_AGE_TCP_FIN_MASK |
  				      PPE_TB_CFG_AGE_UDP_MASK |
  				      PPE_TB_CFG_AGE_TCP_MASK |
-@@ -508,6 +613,7 @@
+@@ -508,6 +623,7 @@
  	u32 qdata = FIELD_PREP(AIROHA_FOE_SHAPER_ID, 0x7f), ports_pad, val;
  	int wlan_etype = -EINVAL, dsa_port = airoha_get_dsa_port(&netdev);
  	struct airoha_foe_mac_info_common *l2;
@@ -371,7 +424,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	u8 smac_id = 0xf;
  
  	memset(hwe, 0, sizeof(*hwe));
-@@ -546,6 +652,44 @@
+@@ -546,6 +662,44 @@
  			}
  
  			port = dev->port;
@@ -416,7 +469,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  			if (dsa_port >= 0 || airoha_is_lan_gdm_dev(dev))
  				pse_port = port->id == 4 ? FE_PSE_PORT_GDM4
  							 : port->id;
-@@ -581,6 +725,7 @@
+@@ -581,6 +735,7 @@
  			smac_id = port->id;
  		}
  	}
@@ -424,7 +477,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  
  	if (is_multicast_ether_addr(data->eth.h_dest))
  		val |= AIROHA_FOE_IB2_MULTICAST;
-@@ -636,6 +781,9 @@
+@@ -636,6 +791,9 @@
  	} else if (dsa_port >= 0) {
  		l2->etype = BIT(dsa_port);
  		l2->etype |= !data->vlan.num ? BIT(15) : 0;
@@ -434,7 +487,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	} else if (data->pppoe.num) {
  		l2->etype = ETH_P_PPP_SES;
  	}
-@@ -968,6 +1116,108 @@
+@@ -968,6 +1126,127 @@
  	return !memcmp(&e->data.d, &hwe->d, len - sizeof(hwe->ib1));
  }
  
@@ -494,8 +547,11 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 + * - re-resolves the GPON service of a GPON-egress entry so an OMCI
 + *   reprovisioning can never leave traffic on a stale GEM/T-CONT.
 + */
++static void airoha_ppe_en7523_quiesce(struct airoha_ppe *ppe);
++
 +static int airoha_ppe_en7523_validate_bind(struct airoha_ppe *ppe,
-+					   struct airoha_foe_entry *e)
++					   struct airoha_foe_entry *e,
++					   bool live_bind)
 +{
 +	struct airoha_xpon_tx_info xi = {};
 +	struct airoha_foe_mac_info_common *l2;
@@ -507,6 +563,14 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +	if (!READ_ONCE(en7523_hw_offload)) {
 +		atomic64_inc(&ppe->en7523_stats.commit_gated);
 +		return -EPERM;
++	}
++
++	/* Engine stopped for a flush (disable, O5 loss, service change) or
++	 * faulted: nothing may be bound until the wipe has been verified.
++	 */
++	if (READ_ONCE(ppe->en7523_quiesced)) {
++		atomic64_inc(&ppe->en7523_stats.commit_quiesced);
++		return -EAGAIN;
 +	}
 +
 +	if (!airoha_ppe_en7523_is_gpon_egress(e))
@@ -535,6 +599,14 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +		*data = ndata;
 +		l2->etype = xi.gem_port_id;
 +		atomic64_inc(&ppe->en7523_stats.gpon_revalidate_update);
++		/* Never rewrite the GEM/T-CONT of a live hardware binding in
++		 * place (the PPE may write the old ib1 back): stop the engine,
++		 * wipe the table, and let the flow bind again afterwards.
++		 */
++		if (live_bind) {
++			airoha_ppe_en7523_quiesce(ppe);
++			return -EAGAIN;
++		}
 +	}
 +
 +	return 0;
@@ -543,14 +615,18 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  static int airoha_ppe_foe_commit_sram_entry(struct airoha_ppe *ppe, u32 sw_idx)
  {
  	struct airoha_foe_entry *hwe = ppe->foe + sw_idx * sizeof(*hwe);
-@@ -1005,6 +1255,27 @@
+@@ -1005,6 +1284,31 @@
  	struct airoha_npu *npu;
  	int err = 0;
  
 +	if (airoha_is(eth, en7523) &&
 +	    FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, e->ib1) ==
 +	    AIROHA_FOE_STATE_BIND) {
-+		err = airoha_ppe_en7523_validate_bind(ppe, e);
++		bool live = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE,
++				      READ_ONCE(hwe->ib1)) ==
++			    AIROHA_FOE_STATE_BIND;
++
++		err = airoha_ppe_en7523_validate_bind(ppe, e, live);
 +		if (err)
 +			return err;
 +	}
@@ -571,7 +647,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	memcpy(&hwe->d, &e->d, sizeof(*hwe) - sizeof(hwe->ib1));
  	wmb();
  
-@@ -1691,6 +1962,35 @@
+@@ -1691,6 +1995,35 @@
  	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META))
  		return -EOPNOTSUPP;
  
@@ -607,7 +683,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL)) {
  		struct flow_match_control match;
  
-@@ -1802,7 +2102,10 @@
+@@ -1802,7 +2135,10 @@
  	err = airoha_ppe_foe_entry_prepare(eth, &hwe, odev, offload_type,
  					   &data, l4proto, dsfield);
  	if (err) {
@@ -619,87 +695,326 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  		return err;
  	}
  
-@@ -1984,6 +2287,79 @@
+@@ -1984,6 +2320,318 @@
  	return err;
  }
  
++/* gate_lock held. num_ppe is 1 on EN7523; loop for symmetry with hw_init. */
++static void airoha_ppe_en7523_engine_write(struct airoha_ppe *ppe, bool on)
++{
++	struct airoha_eth *eth = ppe->eth;
++	int i;
++
++	lockdep_assert_held(&ppe->en7523_gate_lock);
++
++	for (i = 0; i < eth->soc->num_ppe; i++) {
++		if (on)
++			airoha_fe_set(eth, REG_PPE_GLO_CFG(i), PPE_GLO_CFG_EN_MASK);
++		else
++			airoha_fe_clear(eth, REG_PPE_GLO_CFG(i),
++					PPE_GLO_CFG_EN_MASK);
++	}
++}
++
++bool airoha_ppe_en7523_engine_on(struct airoha_ppe *ppe)
++{
++	struct airoha_eth *eth = ppe->eth;
++	int i;
++
++	for (i = 0; i < eth->soc->num_ppe; i++)
++		if (airoha_fe_rr(eth, REG_PPE_GLO_CFG(i)) & PPE_GLO_CFG_EN_MASK)
++			return true;
++
++	return false;
++}
++
++/* Atomic-safe (called under xpon_service_lock, ppe_lock or from IRQ-off
++ * link callbacks). Stops every PPE lookup at once - the v1.2.0 hardware
++ * state, where the PPE never forwards - and defers the table wipe.
++ */
++static void airoha_ppe_en7523_quiesce(struct airoha_ppe *ppe)
++{
++	unsigned long flags;
++
++	if (!READ_ONCE(ppe->en7523_ready))
++		return;	/* engine never started: nothing can be bound */
++
++	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
++	ppe->en7523_quiesce_gen++;
++	WRITE_ONCE(ppe->en7523_quiesced, true);
++	airoha_ppe_en7523_engine_write(ppe, false);
++	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
++
++	atomic64_inc(&ppe->en7523_stats.quiesce_events);
++	schedule_work(&ppe->en7523_flush_work);
++}
++
++static void airoha_ppe_en7523_wait_idle(struct airoha_ppe *ppe)
++{
++	struct airoha_eth *eth = ppe->eth;
++	int i;
++	u32 val;
++
++	for (i = 0; i < eth->soc->num_ppe; i++) {
++		if (read_poll_timeout(airoha_fe_rr, val,
++				      !(val & PPE_GLO_CFG_BUSY_MASK),
++				      100, 20 * USEC_PER_MSEC, false, eth,
++				      REG_PPE_GLO_CFG(i)))
++			atomic64_inc(&ppe->en7523_stats.engine_busy_timeout);
++	}
++	/* let lookups/writebacks already in the pipeline retire */
++	usleep_range(1000, 2000);
++}
++
++/* Zero every FOE entry. SRAM entries are read back from the PPE (not the
++ * host shadow) and rewritten through the SRAM port; DRAM entries live in
++ * the coherent table. Engine must be off. Returns the number of entries
++ * that were bound.
++ */
++static u32 airoha_ppe_en7523_wipe(struct airoha_ppe *ppe)
++{
++	u32 sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
++	u32 i, n = airoha_ppe_get_total_num_entries(ppe), bound = 0;
++
++	spin_lock_bh(&ppe_lock);
++	for (i = 0; i < n; i++) {
++		struct airoha_foe_entry *hwe = ppe->foe + i * sizeof(*hwe);
++
++		if (i && !(i % 64)) {
++			spin_unlock_bh(&ppe_lock);
++			cond_resched();
++			spin_lock_bh(&ppe_lock);
++		}
++
++		if (i < sram_num_entries) {
++			struct airoha_foe_entry *cur;
++
++			cur = airoha_ppe_foe_get_entry_locked(ppe, i);
++			if (cur && FIELD_GET(AIROHA_FOE_IB1_BIND_STATE,
++					     cur->ib1) == AIROHA_FOE_STATE_BIND)
++				bound++;
++			memset(hwe, 0, sizeof(*hwe));
++			/* shadow zeroed before it is pushed to SRAM */
++			wmb();
++			airoha_ppe_foe_commit_sram_entry(ppe, i);
++		} else {
++			if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE,
++				      READ_ONCE(hwe->ib1)) ==
++			    AIROHA_FOE_STATE_BIND)
++				bound++;
++			memset(hwe, 0, sizeof(*hwe));
++		}
++	}
++	/* coherent DRAM table zeroed before the read-back and engine restart */
++	wmb();
++	spin_unlock_bh(&ppe_lock);
++
++	return bound;
++}
++
++/* Independent read-back: entries not INVALID, plus 1 if the engine is on. */
++static u32 airoha_ppe_en7523_count_live(struct airoha_ppe *ppe)
++{
++	u32 sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
++	u32 i, n = airoha_ppe_get_total_num_entries(ppe), live = 0;
++
++	if (airoha_ppe_en7523_engine_on(ppe))
++		live++;
++
++	spin_lock_bh(&ppe_lock);
++	for (i = 0; i < n; i++) {
++		struct airoha_foe_entry *hwe;
++
++		if (i && !(i % 64)) {
++			spin_unlock_bh(&ppe_lock);
++			cond_resched();
++			spin_lock_bh(&ppe_lock);
++		}
++
++		if (i < sram_num_entries)
++			hwe = airoha_ppe_foe_get_entry_locked(ppe, i);
++		else
++			hwe = ppe->foe + i * sizeof(*hwe);
++
++		/* unreadable SRAM entry counts as live: fail closed */
++		if (!hwe || FIELD_GET(AIROHA_FOE_IB1_BIND_STATE,
++				      READ_ONCE(hwe->ib1)) !=
++			    AIROHA_FOE_STATE_INVALID)
++			live++;
++	}
++	spin_unlock_bh(&ppe_lock);
++
++	return live;
++}
++
++/* Process context, en7523_flush_mutex held. Stop the engine, wipe the
++ * whole table, verify by read-back, and restart the engine only if the
++ * offload is still wanted, nothing faulted and no new quiesce request
++ * arrived meanwhile (that request's own work item will run next).
++ */
++static int airoha_ppe_en7523_flush(struct airoha_ppe *ppe)
++{
++	u32 gen, flushed = 0, live = 0;
++	unsigned long flags;
++	bool resumed = false;
++	int try, err = 0;
++
++	lockdep_assert_held(&ppe->en7523_flush_mutex);
++
++	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
++	gen = ++ppe->en7523_quiesce_gen;
++	WRITE_ONCE(ppe->en7523_quiesced, true);
++	airoha_ppe_en7523_engine_write(ppe, false);
++	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
++
++	airoha_ppe_en7523_wait_idle(ppe);
++
++	for (try = 0; try < 3; try++) {
++		flushed += airoha_ppe_en7523_wipe(ppe);
++		live = airoha_ppe_en7523_count_live(ppe);
++		if (!live)
++			break;
++		airoha_ppe_en7523_wait_idle(ppe);
++	}
++	WRITE_ONCE(ppe->en7523_last_stale, live);
++
++	spin_lock_irqsave(&ppe->en7523_gate_lock, flags);
++	if (live) {
++		WRITE_ONCE(ppe->en7523_fault, true);
++		airoha_ppe_en7523_engine_write(ppe, false);
++		err = -EIO;
++	} else if (gen == ppe->en7523_quiesce_gen &&
++		   READ_ONCE(en7523_hw_offload) && !ppe->en7523_fault) {
++		WRITE_ONCE(ppe->en7523_quiesced, false);
++		airoha_ppe_en7523_engine_write(ppe, true);
++		resumed = true;
++	}
++	spin_unlock_irqrestore(&ppe->en7523_gate_lock, flags);
++
++	atomic64_inc(&ppe->en7523_stats.flush_runs);
++	atomic64_add(flushed, &ppe->en7523_stats.flushed_entries);
++	if (err) {
++		atomic64_inc(&ppe->en7523_stats.flush_verify_fail);
++		dev_crit(ppe->eth->dev,
++			 "EN7523 PPE: %u entries still live after wipe; PPE engine latched OFF until reboot\n",
++			 live);
++	} else {
++		dev_info(ppe->eth->dev,
++			 "EN7523 PPE: wiped table (%u bound), verified; engine %s\n",
++			 flushed, resumed ? "restarted" : "left off");
++	}
++
++	return err;
++}
++
 +static void airoha_ppe_en7523_flush_work(struct work_struct *work)
 +{
 +	struct airoha_ppe *ppe = container_of(work, struct airoha_ppe,
 +					      en7523_flush_work);
-+	u32 sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
-+	u32 i, n = airoha_ppe_get_total_num_entries(ppe), flushed = 0;
-+	bool all = !READ_ONCE(en7523_hw_offload);
-+	bool gpon = !(READ_ONCE(en7523_gpon_dir) & BIT(0));
-+	int pass;
 +
-+	/* Second pass: the PPE writes ib1 back (timestamp) for bound
-+	 * entries, so an entry read by the hardware just before the first
-+	 * invalidation could be written back as BIND. Walk the table again
-+	 * once the hardware has had time to retire such updates.
-+	 */
-+	for (pass = 0; pass < 2; pass++) {
-+		if (pass)
-+			usleep_range(2000, 4000);
-+
-+		spin_lock_bh(&ppe_lock);
-+		for (i = 0; i < n; i++) {
-+			struct airoha_foe_entry *hwe = ppe->foe + i * sizeof(*hwe);
-+
-+			/* Do not keep BHs off for the whole table walk */
-+			if (i && !(i % 256)) {
-+				spin_unlock_bh(&ppe_lock);
-+				cond_resched();
-+				spin_lock_bh(&ppe_lock);
-+			}
-+
-+			if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE,
-+				      READ_ONCE(hwe->ib1)) !=
-+			    AIROHA_FOE_STATE_BIND)
-+				continue;
-+			if (!all && !airoha_ppe_en7523_is_gpon_egress(hwe))
-+				continue;
-+
-+			WRITE_ONCE(hwe->ib1,
-+				   (hwe->ib1 & ~AIROHA_FOE_IB1_BIND_STATE) |
-+				   FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE,
-+					      AIROHA_FOE_STATE_INVALID));
-+			wmb();
-+			if (i < sram_num_entries)
-+				airoha_ppe_foe_commit_sram_entry(ppe, i);
-+			flushed++;
-+		}
-+		spin_unlock_bh(&ppe_lock);
-+	}
-+
-+	atomic64_inc(&ppe->en7523_stats.flush_runs);
-+	atomic64_add(flushed, &ppe->en7523_stats.flushed_entries);
-+	dev_info(ppe->eth->dev, "EN7523 PPE: unbound %u %s hardware flows\n",
-+		 flushed, all ? "(offload disabled)" :
-+		 gpon ? "GPON-egress (GPON offload disabled)" :
-+			"GPON-egress (service/link change)");
++	mutex_lock(&ppe->en7523_flush_mutex);
++	airoha_ppe_en7523_flush(ppe);
++	mutex_unlock(&ppe->en7523_flush_mutex);
 +}
 +
-+static void airoha_ppe_en7523_schedule_flush(void)
++/* Param path (process context): synchronous, returns the verify result */
++static int airoha_ppe_en7523_sync_flush(void)
 +{
 +	struct airoha_ppe *ppe = READ_ONCE(en7523_ppe);
++	int err = 0;
 +
-+	if (ppe && READ_ONCE(ppe->en7523_ready))
-+		schedule_work(&ppe->en7523_flush_work);
++	if (!ppe)
++		return 0;
++
++	/* flow_offload_mutex: no offload setup (hw_init starts the engine)
++	 * can run between the ready check and the flush.
++	 */
++	mutex_lock(&flow_offload_mutex);
++	/* Never initialised: PPE engine off since FE reset (v1.2.0 state) */
++	if (READ_ONCE(ppe->en7523_ready)) {
++		mutex_lock(&ppe->en7523_flush_mutex);
++		err = airoha_ppe_en7523_flush(ppe);
++		mutex_unlock(&ppe->en7523_flush_mutex);
++	}
++	mutex_unlock(&flow_offload_mutex);
++
++	return err;
 +}
 +
++/* Param path: 0 -> 1. Wipe and verify once more with the engine still off
++ * (any write-back that escaped the BUSY window at disable time has long
++ * retired), then restart it: airoha_ppe_en7523_flush() restarts the engine
++ * because en7523_hw_offload is already 1. A latched fault refuses.
++ */
++static int airoha_ppe_en7523_engine_resume(void)
++{
++	struct airoha_ppe *ppe = READ_ONCE(en7523_ppe);
++	int err = 0;
++
++	if (!ppe)
++		return 0;
++
++	mutex_lock(&flow_offload_mutex);
++	mutex_lock(&ppe->en7523_flush_mutex);
++	if (READ_ONCE(ppe->en7523_fault))
++		err = -EIO;
++	else if (READ_ONCE(ppe->en7523_ready))
++		err = airoha_ppe_en7523_flush(ppe);
++	mutex_unlock(&ppe->en7523_flush_mutex);
++	mutex_unlock(&flow_offload_mutex);
++
++	return err;
++}
++
++/* debugfs: count bound entries from the hardware (SRAM read back) */
++void airoha_ppe_en7523_scan(struct airoha_ppe *ppe, u32 *bound, u32 *gpon_up)
++{
++	u32 sram_num_entries = airoha_ppe_get_total_sram_num_entries(ppe);
++	u32 i, n = airoha_ppe_get_total_num_entries(ppe);
++
++	*bound = 0;
++	*gpon_up = 0;
++	spin_lock_bh(&ppe_lock);
++	for (i = 0; i < n; i++) {
++		struct airoha_foe_entry *hwe;
++
++		if (i && !(i % 64)) {
++			spin_unlock_bh(&ppe_lock);
++			cond_resched();
++			spin_lock_bh(&ppe_lock);
++		}
++		hwe = i < sram_num_entries ?
++		      airoha_ppe_foe_get_entry_locked(ppe, i) :
++		      ppe->foe + i * sizeof(*hwe);
++		if (!hwe) {	/* unreadable: report as bound, fail closed */
++			(*bound)++;
++			continue;
++		}
++		if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, READ_ONCE(hwe->ib1)) !=
++		    AIROHA_FOE_STATE_BIND)
++			continue;
++		(*bound)++;
++		if (airoha_ppe_en7523_is_gpon_egress(hwe))
++			(*gpon_up)++;
++	}
++	spin_unlock_bh(&ppe_lock);
++}
++
++/* OMCI service table rebuilt, GEM/T-CONT changed, or GPON left O5:
++ * stop the engine now (atomic context), wipe and verify in a work item.
++ */
 +void airoha_ppe_en7523_xpon_services_changed(struct airoha_eth *eth)
 +{
 +	struct airoha_ppe *ppe = eth ? eth->ppe : NULL;
 +
-+	if (ppe && airoha_is(eth, en7523) && READ_ONCE(ppe->en7523_ready))
-+		schedule_work(&ppe->en7523_flush_work);
++	if (ppe && airoha_is(eth, en7523))
++		airoha_ppe_en7523_quiesce(ppe);
 +}
 +
  static struct airoha_npu *airoha_ppe_npu_get(struct airoha_eth *eth)
  {
  	struct airoha_npu *npu = airoha_npu_get(eth->dev);
-@@ -2032,10 +2408,23 @@
+@@ -2032,10 +2680,23 @@
  
  static int airoha_ppe_offload_setup(struct airoha_eth *eth)
  {
@@ -707,7 +1022,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	struct airoha_ppe *ppe = eth->ppe;
  	int err, ppe_num_stats_entries;
 +	struct airoha_npu *npu;
-+
+ 
 +	if (airoha_is(eth, en7523)) {
 +		/* 950-40: no NPU on this path. Never request_module() from
 +		 * here: it runs under flow_offload_mutex from the flowtable
@@ -719,12 +1034,12 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
 +		atomic64_inc(&ppe->en7523_stats.setup_ok);
 +		return 0;
 +	}
- 
++
 +	npu = airoha_ppe_npu_get(eth);
  	dev_info(eth->dev, "Setting up PPE offload\n");
  	if (IS_ERR(npu))
  		return PTR_ERR(npu);
-@@ -2092,7 +2481,18 @@
+@@ -2092,7 +2753,18 @@
  
  	mutex_lock(&flow_offload_mutex);
  
@@ -744,18 +1059,20 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  		dev_info(eth->dev, "NPU not attached, setting up offload\n");
  		err = airoha_ppe_offload_setup(eth);
  	}
-@@ -2221,7 +2621,10 @@
+@@ -2221,7 +2893,12 @@
  	ppe->dev.priv = ppe;
  	ppe->eth = eth;
  	INIT_HLIST_HEAD(&ppe->pending_flows);
 +	INIT_WORK(&ppe->en7523_flush_work, airoha_ppe_en7523_flush_work);
++	spin_lock_init(&ppe->en7523_gate_lock);
++	mutex_init(&ppe->en7523_flush_mutex);
  	eth->ppe = ppe;
 +	if (airoha_is(eth, en7523))
 +		WRITE_ONCE(en7523_ppe, ppe);
  
  	ppe_num_entries = airoha_ppe_get_total_num_entries(ppe);
  	foe_size = ppe_num_entries * sizeof(struct airoha_foe_entry);
-@@ -2310,6 +2713,10 @@
+@@ -2310,6 +2987,10 @@
  
  	mutex_unlock(&flow_offload_mutex);
  
@@ -768,8 +1085,8 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe.c b/drivers/net/ethernet/airo
  	debugfs_remove(eth->ppe->debugfs_dir);
 diff -urN a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
 --- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c	2026-12-20 12:35:36.567419224 +0700
-+++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c	2026-12-20 15:00:39.970340344 +0700
-@@ -341,6 +341,60 @@
++++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c	2026-12-21 16:33:41.859106570 +0700
+@@ -341,6 +341,52 @@
  }
  DEFINE_SHOW_ATTRIBUTE(airoha_ppe_debugfs_foe_bind);
  
@@ -777,34 +1094,22 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ether
 +static int airoha_ppe_debugfs_en7523_show(struct seq_file *m, void *private)
 +{
 +	struct airoha_ppe *ppe = m->private;
-+	u32 i, n = airoha_ppe_get_total_num_entries(ppe);
++	u32 n = airoha_ppe_get_total_num_entries(ppe);
 +	u32 bound = 0, bound_gpon_up = 0;
++	bool ready;
 +
 +	if (!airoha_is(ppe->eth, en7523))
 +		return -EOPNOTSUPP;
 +
-+	for (i = 0; i < n; i++) {
-+		struct airoha_foe_entry *hwe = ppe->foe + i * sizeof(*hwe);
-+		u32 ib1 = READ_ONCE(hwe->ib1), ib2;
-+		int type;
++	ready = READ_ONCE(ppe->en7523_ready);
++	if (ready)
++		airoha_ppe_en7523_scan(ppe, &bound, &bound_gpon_up);
 +
-+		if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, ib1) !=
-+		    AIROHA_FOE_STATE_BIND)
-+			continue;
-+		bound++;
-+		type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, ib1);
-+		if (type == PPE_PKT_TYPE_BRIDGE)
-+			ib2 = READ_ONCE(hwe->bridge.ib2);
-+		else if (type >= PPE_PKT_TYPE_IPV6_ROUTE_3T)
-+			ib2 = READ_ONCE(hwe->ipv6.ib2);
-+		else
-+			ib2 = READ_ONCE(hwe->ipv4.ib2);
-+		if (FIELD_GET(AIROHA_FOE_IB2_PSE_PORT, ib2) == FE_PSE_PORT_GDM2 &&
-+		    (ib2 & AIROHA_FOE_IB2_PSE_QOS))
-+			bound_gpon_up++;
-+	}
-+
-+	seq_printf(m, "ready %d\n", READ_ONCE(ppe->en7523_ready));
++	seq_printf(m, "ready %d\n", ready);
++	seq_printf(m, "engine %d\n", airoha_ppe_en7523_engine_on(ppe));
++	seq_printf(m, "quiesced %d\n", READ_ONCE(ppe->en7523_quiesced));
++	seq_printf(m, "fault %d\n", READ_ONCE(ppe->en7523_fault));
++	seq_printf(m, "last_stale %u\n", READ_ONCE(ppe->en7523_last_stale));
 +	seq_printf(m, "table_entries %u\n", n);
 +	seq_printf(m, "bound %u\n", bound);
 +	seq_printf(m, "bound_gpon_upstream %u\n", bound_gpon_up);
@@ -812,6 +1117,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ether
 +	P(setup_ok);
 +	P(replace_gated);
 +	P(commit_gated);
++	P(commit_quiesced);
 +	P(gpon_bind_prepared);
 +	P(gpon_lookup_miss);
 +	P(gpon_pcp_reject);
@@ -819,8 +1125,11 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ether
 +	P(ingress_reject);
 +	P(gpon_revalidate_update);
 +	P(gpon_revalidate_drop);
++	P(quiesce_events);
 +	P(flush_runs);
 +	P(flushed_entries);
++	P(flush_verify_fail);
++	P(engine_busy_timeout);
 +#undef P
 +
 +	return 0;
@@ -830,7 +1139,7 @@ diff -urN a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c b/drivers/net/ether
  int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
  {
  	ppe->debugfs_dir = debugfs_create_dir("ppe", NULL);
-@@ -350,6 +404,9 @@
+@@ -350,6 +396,9 @@
  			    &airoha_ppe_debugfs_foe_json_fops);
  	debugfs_create_file("bind", 0444, ppe->debugfs_dir, ppe,
  			    &airoha_ppe_debugfs_foe_bind_fops);
