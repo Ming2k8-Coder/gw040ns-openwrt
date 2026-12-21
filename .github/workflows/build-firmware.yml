@@ -17,7 +17,7 @@ on:
         default: true
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   OPENWRT_REV: ${{ inputs.openwrt_rev || '9b95be917b2804cf877ca05c078175b37a3a95bf' }}
@@ -106,23 +106,30 @@ jobs:
           retention-days: 14
 
   release:
-    name: Publish GitHub Release & Changelog
+    name: Publish Draft GitHub Release & Changelog
     needs: build-firmware
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: release-assets
           merge-multiple: true
 
-      - name: Generate SHA256SUMS
+      - name: Generate and verify SHA256SUMS
         working-directory: release-assets
-        run: sha256sum * > SHA256SUMS
+        run: |
+          rm -f SHA256SUMS
+          sha256sum *.bin *.manifest > SHA256SUMS
+          sha256sum -c SHA256SUMS
 
-      - name: Create GitHub Release with auto-generated changelog
-        uses: softprops/action-gh-release@v2
+      - name: Create Draft GitHub Release with auto-generated changelog
+        uses: softprops/action-gh-release@c95a0044c0fd4fe954500a41a46a7d3e34c30916 # v2.2.2
         with:
+          draft: true
+          prerelease: ${{ contains(github.ref_name, '-exp') || contains(github.ref_name, '-rc') }}
           generate_release_notes: true
           files: release-assets/*
