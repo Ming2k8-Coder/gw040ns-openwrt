@@ -1,0 +1,180 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# v1.3.0-exp2: behavioural tests of gw040ns-accel against a fake device
+# (omcictl, EN7571 diag, sysfs net/params, PPE debugfs). Every enable
+# pre-check must fail CLOSED, and disable must only report success when
+# the kernel confirms the PPE engine stopped and nothing is bound.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+ACCEL=overlay/target/linux/airoha/en7523/base-files/usr/sbin/gw040ns-accel
+SH=sh
+command -v busybox >/dev/null 2>&1 && SH="busybox sh"	# OpenWrt runs ash
+
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+pass=0
+fail=0
+
+# ---- fake device ---------------------------------------------------------
+reset_dev() {
+	rm -rf "$T/d"
+	mkdir -p "$T/d/params" "$T/d/bin" "$T/d/net" "$T/d/vlan" "$T/d/etc"
+	D=$T/d
+	echo N > "$D/params/en7523_hw_offload"
+	echo 1 > "$D/params/en7523_offload"
+	echo 1 > "$D/params/en7523_gpon_dir"
+	echo 0 > "$D/fw_hw"
+	cat > "$D/omci" <<-'EOF'
+	device: 0
+	ifindex: 7
+	state: 5
+	agent-enabled: 1
+	agent-operational: 1
+	permissive: 1
+	fake-omci: 0
+	bosa-alarms: 0
+	EOF
+	echo 'ready:       1 (tx_enabled=1 tx_fault=0 i2c_failed=0)' > "$D/diag"
+	cat > "$D/dbg" <<-'EOF'
+	ready 1
+	engine 0
+	quiesced 1
+	fault 0
+	bound 0
+	bound_gpon_upstream 0
+	flush_verify_fail 0
+	EOF
+	mknet pon0 7 1 ''
+	mknet eth0 2 1 ''
+	cat > "$D/bin/omcictl" <<-EOF
+	#!/bin/sh
+	[ -f "$D/omci_fail" ] && exit 1
+	[ "\$1" = status ] && cat "$D/omci"
+	EOF
+	cat > "$D/bin/uci" <<-EOF
+	#!/bin/sh
+	[ "\$1" = -q ] && shift
+	case "\$1" in
+		get) case "\$2" in *flow_offloading_hw) cat "$D/fw_hw";; *) echo 1;; esac ;;
+		set) case "\$2" in *flow_offloading_hw=*) echo "\${2#*=}" > "$D/fw_hw";; esac ;;
+	esac
+	EOF
+	printf '#!/bin/sh\nexit 0\n' > "$D/bin/logger"
+	printf '#!/bin/sh\nexit 1\n' > "$D/bin/tc"
+	chmod +x "$D/bin/"*
+}
+
+mknet() {	# name ifindex carrier devtype
+	mkdir -p "$D/net/$1"
+	echo "$2" > "$D/net/$1/ifindex"
+	echo "$3" > "$D/net/$1/carrier"
+	if [ -n "$4" ]; then
+		printf 'DEVTYPE=%s\nINTERFACE=%s\n' "$4" "$1" > "$D/net/$1/uevent"
+	else
+		printf 'INTERFACE=%s\n' "$1" > "$D/net/$1/uevent"
+	fi
+}
+
+run() {
+	env PATH="$D/bin:$PATH" \
+		GW040NS_ACCEL_PARAMS="$D/params" GW040NS_ACCEL_DBG="$D/dbg" \
+		GW040NS_ACCEL_OMCICTL=omcictl GW040NS_ACCEL_BOB_DIAG="$D/diag" \
+		GW040NS_ACCEL_SYSNET="$D/net" GW040NS_ACCEL_PROCVLAN="$D/vlan" \
+		GW040NS_ACCEL_ETCDIR="$D/etc" \
+		$SH "$ACCEL" "$@" 2>&1
+}
+
+expect() {	# name want(ok|refuse) [pattern]
+	local out rc
+	set +e
+	out=$(run preflight)
+	rc=$?
+	set -e
+	if { [ "$2" = ok ] && [ $rc -eq 0 ]; } ||
+	   { [ "$2" = refuse ] && [ $rc -ne 0 ] && { [ -z "${3:-}" ] || echo "$out" | grep -q -- "$3"; }; }; then
+		pass=$((pass + 1)); echo "  ok   preflight: $1"
+	else
+		fail=$((fail + 1)); echo "  FAIL preflight: $1 (rc=$rc) -> $out"
+	fi
+}
+
+setkey() { sed -i "s/^$1: .*/$1: $2/" "$D/omci"; }
+delkey() { sed -i "/^$1: /d" "$D/omci"; }
+
+echo "== preflight (fail-closed) =="
+reset_dev; expect "healthy O5 device" ok
+reset_dev; rm "$D/bin/omcictl"; expect "omcictl missing" refuse "omcictl not available"
+reset_dev; touch "$D/omci_fail"; expect "omcictl status fails" refuse "omcictl status failed"
+reset_dev; setkey state 4; expect "GPON O4" refuse "GPON state"
+reset_dev; delkey state; expect "state field missing" refuse "GPON state"
+reset_dev; setkey agent-operational 0; expect "OMCI agent not operational" refuse "agent-operational"
+reset_dev; setkey fake-omci 1; expect "fake OMCI responder" refuse "fake-omci"
+reset_dev; delkey fake-omci; expect "fake-omci field missing" refuse "fake-omci"
+reset_dev; setkey bosa-alarms 4; expect "optical alarm active" refuse "bosa-alarms"
+reset_dev; delkey bosa-alarms; expect "bosa-alarms missing (was fail-open in exp1)" refuse "bosa-alarms"
+reset_dev; setkey bosa-alarms unavailable; expect "bosa-alarms unavailable" refuse "bosa-alarms"
+reset_dev; delkey ifindex; expect "no GPON ifindex" refuse "ifindex"
+reset_dev; rm "$D/diag"; expect "EN7571 diag unreadable" refuse "EN7571 diag"
+reset_dev; echo 'ready:       1 (tx_enabled=1 tx_fault=1 i2c_failed=0)' > "$D/diag"; expect "EN7571 tx_fault latched" refuse "tx_fault"
+reset_dev; echo 'ready:       1 (tx_enabled=0 tx_fault=0 i2c_failed=0)' > "$D/diag"; expect "laser TX gate closed" refuse "EN7571"
+reset_dev; echo 'ready:       1 (tx_enabled=1 tx_fault=0 i2c_failed=1)' > "$D/diag"; expect "EN7571 I2C failed" refuse "EN7571"
+reset_dev; echo 0 > "$D/net/pon0/carrier"; expect "GPON netdev no carrier" refuse "carrier"
+reset_dev; rm -r "$D/net/pon0"; expect "GPON netdev missing" refuse "not found"
+reset_dev; touch "$D/etc/gw040ns-gpon-safe-mode"; expect "GPON guard safe mode" refuse "safe mode"
+reset_dev; touch "$D/etc/gw040ns-gpon-pending"; expect "GPON crash sentinel" refuse "safe mode"
+reset_dev; sed -i 's/^fault 0/fault 1/' "$D/dbg"; expect "PPE fault latched" refuse "fault"
+reset_dev; mknet pon0.35 9 1 vlan
+printf 'pon0.35  VID: 35\nINGRESS priority mappings: 0:0 1:0\n EGRESS priority mappings: \n' > "$D/vlan/pon0.35"
+expect "WAN VLAN, no egress PCP map" ok
+reset_dev; mknet pon0.35 9 1 vlan
+printf 'pon0.35  VID: 35\n EGRESS priority mappings: 0:5 \n' > "$D/vlan/pon0.35"
+expect "WAN VLAN egress PCP 5" refuse "802.1p"
+reset_dev; mknet pon0.35 9 1 vlan; expect "VLAN not inspectable (was fail-open in exp1)" refuse "cannot be inspected"
+reset_dev; printf '#!/bin/sh\n[ "$4" = pon0 ] && echo "qdisc cake 8001: root bandwidth 100Mbit"\nexit 0\n' > "$D/bin/tc"; chmod +x "$D/bin/tc"
+expect "SQM/cake on WAN" refuse "shaping"
+reset_dev; rm "$D/params/en7523_hw_offload"; expect "not a v1.3.0 kernel" refuse "no en7523_hw_offload"
+
+echo "== disable / boot (kernel-verified) =="
+check() {	# name cmd want_rc pattern
+	local out rc
+	set +e; out=$(run $2); rc=$?; set -e
+	if [ "$rc" = "$3" ] && { [ -z "$4" ] || echo "$out" | grep -q -- "$4"; } &&
+	   [ "$(cat "$D/params/en7523_hw_offload")" = 0 ] && [ "$(cat "$D/fw_hw")" = 0 ]; then
+		pass=$((pass + 1)); echo "  ok   $1"
+	else
+		fail=$((fail + 1)); echo "  FAIL $1 (rc=$rc) -> $out"
+	fi
+}
+reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"
+check "disable verified (engine 0, bound 0)" disable 0 "verified"
+reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"; sed -i 's/^engine 0/engine 1/' "$D/dbg"
+check "disable: engine still on -> FAIL-CLOSED, rc!=0" disable 1 "FAIL-CLOSED"
+reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"; sed -i 's/^bound 0/bound 3/' "$D/dbg"
+check "disable: entries still bound -> FAIL-CLOSED" disable 1 "still bound"
+reset_dev; echo 1 > "$D/fw_hw"; sed -i 's/^ready 1/ready 0/;s/^engine 0/engine 1/' "$D/dbg"
+check "disable before PPE init (v1.2.0 state)" disable 0 ""
+reset_dev; echo Y > "$D/params/en7523_hw_offload"; echo 1 > "$D/fw_hw"
+check "apply boot forces off" "apply boot" 0 ""
+
+# a kernel that rejects the write (fault latched, -EIO) must not look like success
+reset_dev; echo 1 > "$D/fw_hw"; mkdir "$D/params/ro"; rm "$D/params/en7523_hw_offload"
+mkdir "$D/params/en7523_hw_offload"	# writing to a directory fails like -EIO
+set +e; out=$(run disable); rc=$?; set -e
+if [ "$rc" != 0 ] && echo "$out" | grep -q "FAIL-CLOSED" && [ "$(cat "$D/fw_hw")" = 0 ]; then
+	pass=$((pass + 1)); echo "  ok   disable: kernel write error -> FAIL-CLOSED, firewall hw offload still reset"
+else
+	fail=$((fail + 1)); echo "  FAIL disable on kernel write error (rc=$rc) -> $out"
+fi
+
+# enable must stop at a failing preflight without touching the kernel switch
+reset_dev; setkey state 3
+set +e; out=$(run enable); rc=$?; set -e
+if [ "$rc" != 0 ] && [ "$(cat "$D/params/en7523_hw_offload")" = N ] && [ "$(cat "$D/fw_hw")" = 0 ]; then
+	pass=$((pass + 1)); echo "  ok   enable refused before touching kernel/firewall"
+else
+	fail=$((fail + 1)); echo "  FAIL enable with bad preflight (rc=$rc) -> $out"
+fi
+
+echo "RESULT: $pass passed, $fail failed"
+[ "$fail" -eq 0 ]

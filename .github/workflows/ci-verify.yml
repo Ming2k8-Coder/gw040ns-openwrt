@@ -51,6 +51,12 @@ jobs:
       - name: EN7523 HW NAT (950-40) default-off, non-persistent & upstream-only invariants
         run: bash tests/test_accel_safety.sh
 
+      - name: EN7523 HW NAT fail-closed preflight/disable sandbox (fake omcictl, sysfs, debugfs)
+        run: bash tests/test_accel_preflight.sh
+
+      - name: EN7523 PPE engine-gate protocol model check (exhaustive interleavings + mutations)
+        run: python3 tests/model_ppe_gate.py
+
       - name: Shell syntax, gw040ns-bootflag sandbox & platform.sh HDR2 CRC32 tests
         run: bash tests/test_shell_scripts.sh
 

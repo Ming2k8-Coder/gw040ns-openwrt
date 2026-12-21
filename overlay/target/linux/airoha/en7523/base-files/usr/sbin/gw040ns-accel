@@ -1,19 +1,21 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# gw040ns-accel: manage EN7523 host-programmed PPE hardware offload (v1.3.0-exp1, 950-40)
+# gw040ns-accel: manage EN7523 host-programmed PPE hardware offload (v1.3.0-exp2, 950-40)
 #
 #   gw040ns-accel status [--json]   show switches, PPE state and counters
 #   gw040ns-accel enable            runtime-only enable (after safety pre-checks)
-#   gw040ns-accel disable           immediate runtime disable -> v1.2.0 software path
+#   gw040ns-accel disable           immediate, kernel-verified disable -> software path
+#   gw040ns-accel preflight         run the fail-closed enable checks only
 #   gw040ns-accel validate          one-shot hardware validation (PASS/WARN/FAIL)
 #   gw040ns-accel apply boot        force everything off (init script, every boot)
 #
 # HW NAT is never persistent: every boot (power loss, crash, reboot) starts
-# with it off. Disabling unbinds every hardware flow at once; a reboot
-# restores the exact v1.2.0 datapath (PPE never initialised).
+# with it off. Disabling stops the PPE engine and wipes every hardware flow
+# before returning (verified by the kernel); a reboot restores the exact
+# v1.2.0 datapath (PPE never initialised).
 
-PARAMS=/sys/module/airoha_eth/parameters
-DBG=/sys/kernel/debug/ppe/en7523_accel
+PARAMS=${GW040NS_ACCEL_PARAMS:-/sys/module/airoha_eth/parameters}
+DBG=${GW040NS_ACCEL_DBG:-/sys/kernel/debug/ppe/en7523_accel}
 TAG=gw040ns-accel
 
 log() { logger -t "$TAG" "$*"; echo "$*"; }
@@ -28,7 +30,8 @@ rparam() { cat "$PARAMS/$1" 2>/dev/null || echo "?"; }
 uget() { uci -q get "gw040ns_accel.main.$1"; }
 
 ensure_debugfs() {
-	[ -e "$DBG" ] || mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+	[ -e "$DBG" ] || [ -e /sys/kernel/debug/ppe ] ||
+		mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
 }
 
 dbg_get() {
@@ -53,47 +56,125 @@ compute_mask() {
 	echo "$m"
 }
 
-# Safety pre-checks before switching HW NAT on. Prints the reason, returns 1.
+# All overridable for the offline test harness only.
+OMCICTL=${GW040NS_ACCEL_OMCICTL:-omcictl}
+BOB_DIAG=${GW040NS_ACCEL_BOB_DIAG:-/sys/kernel/debug/0-0070/diag}
+SYSNET=${GW040NS_ACCEL_SYSNET:-/sys/class/net}
+PROCVLAN=${GW040NS_ACCEL_PROCVLAN:-/proc/net/vlan}
+ETCDIR=${GW040NS_ACCEL_ETCDIR:-/etc}
+
+# omcictl "key: value" -> value ("" when absent)
+ofield() { echo "$1" | awk -v k="$2:" '$1 == k {print $2; exit}'; }
+
+# Strict: exactly "want", anything else (missing, unavailable, junk) fails.
+need() {
+	[ "$2" = "$3" ] || { echo "$1 is '${2:-missing}' (need $3)"; return 1; }
+}
+
+# Safety pre-checks before switching HW NAT on. FAIL-CLOSED: anything that
+# cannot be read counts as a failure. Prints the reason, returns 1.
 preflight() {
 	if [ ! -e "$PARAMS/en7523_hw_offload" ]; then
 		echo "kernel has no en7523_hw_offload parameter (not a v1.3.0 kernel)"
 		return 1
 	fi
-	if command -v omcictl >/dev/null 2>&1; then
-		o=$(omcictl status 2>/dev/null)
-		st=$(echo "$o" | awk '/^state:/{print $2}')
-		op=$(echo "$o" | awk '/^agent-operational:/{print $2}')
-		al=$(echo "$o" | awk '/^bosa-alarms:/{print $2}')
-		[ "$st" = 5 ] || { echo "GPON is not in O5 (state=${st:-unknown})"; return 1; }
-		[ "$op" = 1 ] || { echo "OMCI agent is not operational"; return 1; }
-		[ "${al:-0}" = 0 ] || { echo "optical alarms active (bosa-alarms=$al)"; return 1; }
+	ensure_debugfs
+	if [ "$(dbg_get fault)" = 1 ]; then
+		echo "PPE fault latched (a flush could not be verified); reboot first"
+		return 1
 	fi
+
+	# GPON safe mode / crash sentinel of gw040ns-gpon-guard
+	for f in "$ETCDIR/gw040ns-gpon-safe-mode" "$ETCDIR/gw040ns-gpon-pending" /tmp/.gw040ns-overlay-fallback; do
+		[ -e "$f" ] && { echo "GPON guard is in safe mode ($f)"; return 1; }
+	done
+
+	# OMCI / O5
+	command -v "$OMCICTL" >/dev/null 2>&1 || { echo "omcictl not available"; return 1; }
+	o=$("$OMCICTL" status 2>/dev/null) || { echo "omcictl status failed"; return 1; }
+	need "GPON state" "$(ofield "$o" state)" 5 || return 1
+	need "OMCI agent-operational" "$(ofield "$o" agent-operational)" 1 || return 1
+	need "OMCI fake-omci" "$(ofield "$o" fake-omci)" 0 || return 1
+	need "optical bosa-alarms" "$(ofield "$o" bosa-alarms)" 0 || return 1
+	ifx=$(ofield "$o" ifindex)
+	case "$ifx" in ''|*[!0-9]*) echo "OMCI reports no GPON ifindex"; return 1 ;; esac
+
+	# R10 optical front-end: ready, laser enabled, no tx_fault, I2C ok
+	ensure_debugfs
+	[ -r "$BOB_DIAG" ] || { echo "EN7571 diag not readable ($BOB_DIAG)"; return 1; }
+	grep -Eq '^ready:[[:space:]]*1 \(tx_enabled=1 tx_fault=0 i2c_failed=0\)' "$BOB_DIAG" ||
+		{ echo "EN7571 not ready / tx_fault / i2c_failed: $(grep '^ready:' "$BOB_DIAG")"; return 1; }
+
+	# GPON netdev: present and carrier up in the kernel too
+	gdev=
+	for d in "$SYSNET"/*; do
+		[ "$(cat "$d/ifindex" 2>/dev/null)" = "$ifx" ] && { gdev=${d##*/}; break; }
+	done
+	[ -n "$gdev" ] || { echo "GPON netdev with ifindex $ifx not found"; return 1; }
+	[ "$(cat "$SYSNET/$gdev/carrier" 2>/dev/null)" = 1 ] ||
+		{ echo "GPON netdev $gdev has no carrier"; return 1; }
+
 	# The PPE writes VLAN tags with PCP 0. Refuse if any VLAN device maps
-	# skb priorities to a non-zero 802.1p value (software path would differ).
-	for f in /proc/net/vlan/*; do
-		[ -f "$f" ] || continue
-		[ "${f##*/}" = config ] && continue
-		if awk '/EGRESS priority mappings:/{sub(/.*mappings:/,""); if ($0 ~ /[0-9]+:[1-7]/) bad=1} END{exit !bad}' "$f"; then
-			echo "VLAN ${f##*/} has a non-zero egress 802.1p mapping; HW path would send PCP 0"
+	# skb priorities to a non-zero 802.1p value, or cannot be inspected.
+	for d in "$SYSNET"/*; do
+		grep -q '^DEVTYPE=vlan$' "$d/uevent" 2>/dev/null || continue
+		v=${d##*/}
+		[ -r "$PROCVLAN/$v" ] || { echo "VLAN $v cannot be inspected ($PROCVLAN/$v)"; return 1; }
+		if awk '/EGRESS priority mappings:/{sub(/.*mappings:/,""); if ($0 ~ /[0-9]+:[1-7]/) bad=1} END{exit !bad}' "$PROCVLAN/$v"; then
+			echo "VLAN $v has a non-zero egress 802.1p mapping; HW path would send PCP 0"
 			return 1
 		fi
 	done
+
+	# The PPE path bypasses Linux qdiscs: refuse when WAN shaping is set up.
+	if command -v tc >/dev/null 2>&1; then
+		for d in "$SYSNET"/*; do
+			v=${d##*/}
+			if tc qdisc show dev "$v" 2>/dev/null | grep -Eqw 'cake|htb|hfsc|tbf|drr|qfq|ingress|clsact'; then
+				case "$v" in lo|br-lan|lan[0-9]*|eth0) continue ;; esac
+				echo "shaping/qdisc on $v would be bypassed by the PPE (SQM/QoS active)"
+				return 1
+			fi
+		done
+	fi
+	return 0
+}
+
+# Kernel-verified off state: write 0 (synchronous wipe + read-back in the
+# kernel), then check the PPE engine is stopped and nothing is bound.
+kernel_off() {
+	[ -e "$PARAMS/en7523_hw_offload" ] || return 0	# not a v1.3.0 kernel
+	if ! echo 0 2>/dev/null > "$PARAMS/en7523_hw_offload"; then
+		echo "kernel refused en7523_hw_offload=0 (flush not verified)"
+		return 1
+	fi
+	ensure_debugfs
+	[ "$(dbg_get ready)" = 1 ] || return 0	# PPE never initialised: v1.2.0 state
+	[ "$(dbg_get engine)" = 0 ] || { echo "PPE engine still running"; return 1; }
+	[ "$(dbg_get bound)" = 0 ] || { echo "$(dbg_get bound) PPE entries still bound"; return 1; }
+	[ "$(dbg_get fault)" = 0 ] || { echo "PPE fault latched"; return 1; }
 	return 0
 }
 
 do_off() {
-	# Kernel first: unbinds all HW flows immediately, before the firewall.
-	[ -w "$PARAMS/en7523_hw_offload" ] && echo 0 > "$PARAMS/en7523_hw_offload"
+	# Kernel first: stops the PPE and wipes every HW flow, before the firewall.
+	# Return: 0 ok, 1 ok + firewall changed, 2 kernel not verified (fail-closed)
+	rc=0
+	if ! why=$(kernel_off); then
+		log "FAIL-CLOSED: $why. Software path only; reboot restores the v1.2.0 datapath."
+		rc=2
+	fi
 	if [ "$(fw_hw)" = 1 ]; then
 		set_fw 1 0
-		return 0	# firewall config changed
+		[ "$rc" = 0 ] && rc=1
 	fi
-	return 1
+	return "$rc"
 }
 
 do_apply() {
 	# Only "apply boot" exists: HW NAT is never restored automatically.
-	if do_off; then
+	do_off; rc=$?
+	if [ "$rc" != 0 ]; then
 		log "boot: HW NAT forced off and firewall flow_offloading_hw reset to 0"
 		[ "$1" = boot ] || /etc/init.d/firewall reload >/dev/null 2>&1
 	fi
@@ -101,9 +182,13 @@ do_apply() {
 }
 
 do_disable() {
-	do_off
+	do_off; rc=$?
 	/etc/init.d/firewall reload >/dev/null 2>&1
-	log "EN7523 HW offload disabled (software flow offload kept). Reboot for the exact v1.2.0 datapath."
+	if [ "$rc" = 2 ]; then
+		echo "Disable could not be verified by the kernel; reboot to be sure." >&2
+		return 1
+	fi
+	log "EN7523 HW offload disabled and verified (PPE stopped, table empty). Reboot for the exact v1.2.0 datapath."
 }
 
 do_enable() {
@@ -111,7 +196,7 @@ do_enable() {
 
 	wparam en7523_offload "$(compute_mask)" || return 1
 	wparam en7523_gpon_dir 1 || return 1
-	wparam en7523_hw_offload 1 || return 1
+	wparam en7523_hw_offload 1 || { log "kernel refused enable (fault latched?)"; return 1; }
 	set_fw 1 1
 	if ! /etc/init.d/firewall reload >/dev/null 2>&1 ||
 	   ! nft list flowtables 2>/dev/null | grep -q "flags offload"; then
@@ -199,6 +284,14 @@ do_validate() {
 		[ "${rd:-0}" = 0 ] && ok "No GPON flows dropped on revalidation" || note "GPON revalidate drops: $rd (service changed or not resolvable)"
 		pr=$(dbg_get gpon_pcp_reject); lm=$(dbg_get gpon_lookup_miss)
 		echo "  software-fallback reasons: pcp_reject=${pr:-0} lookup_miss=${lm:-0} dir_reject=$(dbg_get gpon_dir_reject) ingress_reject=$(dbg_get ingress_reject) gated=$(dbg_get replace_gated)/$(dbg_get commit_gated)"
+	fi
+
+	[ "$(dbg_get fault)" = 1 ] && bad "PPE fault latched: a flush could not be verified (engine held off; reboot)"
+	[ "$(dbg_get flush_verify_fail)" -gt 0 ] 2>/dev/null && bad "flush_verify_fail=$(dbg_get flush_verify_fail)"
+	if [ "$hw" != Y ] && [ "$hw" != 1 ] && [ "$(dbg_get ready)" = 1 ]; then
+		[ "$(dbg_get engine)" = 0 ] && [ "$(dbg_get bound)" = 0 ] &&
+			ok "Offload off: PPE engine stopped, 0 entries bound (read back from SRAM/DRAM)" ||
+			bad "Offload off but engine=$(dbg_get engine) bound=$(dbg_get bound)"
 	fi
 
 	errs=$(dmesg 2>/dev/null | grep -ciE "Timeout committing SRAM|Failed to prepare FOE|tx timeout|NETDEV WATCHDOG|dma.*(error|fail)|hung_task|blocked for more than")

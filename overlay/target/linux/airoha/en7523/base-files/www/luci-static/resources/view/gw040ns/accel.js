@@ -34,6 +34,8 @@ return view.extend({
 			row(_('Persistent across reboot'), _('no - always off after boot')),
 			row(_('Firewall offload'), 'software=' + st.fw_flow_offloading + ' hardware=' + st.fw_flow_offloading_hw),
 			row(_('PPE initialised'), p.ready),
+			row(_('PPE engine running'), p.engine),
+			row(_('Fail-closed fault latched (reboot to clear)'), p.fault == '1' ? _('YES - PPE held off') : _('no')),
 			row(_('Active HW flows'), p.bound),
 			row(_('Active GPON upstream HW flows'), p.bound_gpon_upstream),
 			row(_('Software fallback: PCP-dependent VLAN'), p.gpon_pcp_reject),
@@ -42,7 +44,9 @@ return view.extend({
 			row(_('Software fallback: ingress not a LAN port (incl. GPON downstream)'), p.ingress_reject),
 			row(_('Refused while disabled (replace/commit)'), (p.replace_gated || 0) + ' / ' + (p.commit_gated || 0)),
 			row(_('OMCI revalidation updates / drops'), (p.gpon_revalidate_update || 0) + ' / ' + (p.gpon_revalidate_drop || 0)),
-			row(_('Flush runs / unbound entries'), (p.flush_runs || 0) + ' / ' + (p.flushed_entries || 0))
+			row(_('Engine stops (disable / O5 loss / OMCI change)'), p.quiesce_events || 0),
+			row(_('Refused while engine stopped'), p.commit_quiesced || 0),
+			row(_('Flush runs / wiped bound entries / verify failures'), (p.flush_runs || 0) + ' / ' + (p.flushed_entries || 0) + ' / ' + (p.flush_verify_fail || 0))
 		]);
 	},
 

@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# One-shot hardware validation script for VNPT iGate GW040-NS (v1.3.0-exp1-gw040ns)
+# One-shot hardware validation script for VNPT iGate GW040-NS (v1.3.0-exp2-gw040ns)
 # Checks GPON O5, OMCI, optical safety, WAN BQL, TX/RX dataplane counters,
 # SMP IRQ balance, firewall flow offloading, DSA bridge offload, and MTD safety.
 
@@ -15,7 +15,7 @@ note() { warn=$((warn + 1)); printf "[WARN] %s\n" "$1"; }
 bad()  { fail=$((fail + 1)); printf "[FAIL] %s\n" "$1"; }
 
 echo "================================================================"
-echo " VNPT iGate GW040-NS — v1.3.0-exp1 Hardware Validation Report"
+echo " VNPT iGate GW040-NS — v1.3.0-exp2 Hardware Validation Report"
 echo " Kernel: $(uname -r) | Date: $(date)"
 echo "================================================================"
 
