@@ -14,30 +14,35 @@
 [![CI Verify](https://github.com/gianguyen14/gw040ns-openwrt/actions/workflows/ci-verify.yml/badge.svg)](https://github.com/gianguyen14/gw040ns-openwrt/actions/workflows/ci-verify.yml)
 [![Kernel](https://img.shields.io/badge/Linux-6.18.54-blue)](https://github.com/gianguyen14/gw040ns-openwrt)
 [![SoC](https://img.shields.io/badge/SoC-Airoha%20EN7523-informational)](docs/hardware-and-flash.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
 Firmware **OpenWrt (Linux 6.18.54)** hoàn chỉnh cho GPON ONT **VNPT iGate GW040-NS (V1)** — đã xác minh **GPON O5 + OMCI `generic` + PPPoE IPv4/IPv6** trên phần cứng thật (`gw040ns-validate`: `PASS=9, WARN=0, FAIL=0`).
 
-[Tải Firmware](#-tải-firmware-v120-gw040ns) · [Phần cứng](#-thông-số-phần-cứng) · [Cài đặt nhanh](#-thiết-lập-nhanh-gpon--pppoe-vnpt) · [Build](#-reproducible-build) · [Changelog](CHANGELOG.md) · [Tài liệu](docs/hardware-and-flash.md)
+[Tải Firmware](#downloads) · [Phần cứng](#hardware) · [Cài đặt nhanh](#quickstart) · [Build](#build) · [Tài liệu](#docs) · [Changelog](CHANGELOG.md)
 
 </div>
 
 > [!IMPORTANT]
-> **An toàn Dual-Slot A/B:** Giữ nguyên `mtd0` (U-Boot), `romfile`, `reservearea` (EEPROM Wi-Fi/quang) và firmware gốc VNPT tại **Slot A (`tclinux`)** ở chế độ `read-only`. OpenWrt chỉ ghi vào **Slot B (`tclinux_slave`, 30 MiB)** và quay về firmware gốc bằng 1 lệnh: `gw040ns-bootflag stock`.
+> **An toàn Dual-Slot A/B:** Giữ nguyên `mtd0` (U-Boot), `romfile`, `reservearea` (EEPROM Wi-Fi/quang) và firmware gốc VNPT tại **Slot A (`tclinux`)** ở chế độ `read-only`. OpenWrt chỉ ghi vào **Slot B (`tclinux_slave`, 30 MiB)** theo định dạng `HDR2`+FIT và quay về firmware gốc bằng 1 lệnh: `gw040ns-bootflag stock`.
 
 ---
 
+<a id="downloads"></a>
 ## 📦 Tải Firmware (`v1.2.0-gw040ns`)
 
 | Tệp | Mục đích | SHA-256 |
 | :--- | :--- | :--- |
-| **[sysupgrade.bin](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin)** | Ảnh chính (~14.75 MiB, `HDR2`+FIT) cho Slot B | `fe10e4dc611a...8f97d2` |
-| [patches-6.18.tar.gz](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/gw040ns-v1.2.0-patches-6.18.tar.gz) | Chuỗi patch kernel `6.18.54` (`950-01`..`950-39`) | `09a01034b87d...88e103` |
-| [optimization-report.md](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/v1.2.0-optimization-report.md) | Báo cáo kỹ thuật & ma trận phần cứng | `e819f6c034c6...f74431` |
-| [validate-v1.2.0.sh](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/gw040ns-validate-v1.2.0.sh) | Script kiểm chứng phần cứng (`/usr/sbin/gw040ns-validate`) | `89811323b580...9c271d` |
-| [SHA256SUMS](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/SHA256SUMS) | Checksum đầy đủ toàn bộ release | — |
+| **[openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin)** | Ảnh chính (~14.75 MiB, `HDR2`+FIT) cho Slot B & `sysupgrade` | `fe10e4dc611a739e649856250340f99f4f61a268afac1674c9e7939b498f97d2` |
+| [gw040ns-v1.2.0-patches-6.18.tar.gz](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/gw040ns-v1.2.0-patches-6.18.tar.gz) | Chuỗi patch kernel `6.18.54` (`950-01`..`950-39`) | `09a01034b87da437b83bd9e8d30a3abb43d2ae67450074d26fd044bba388e103` |
+| [v1.2.0-optimization-report.md](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/v1.2.0-optimization-report.md) | Báo cáo kỹ thuật & ma trận phần cứng `v1.2.0` | `e819f6c034c6e0b0f849b8ed7936c3bb1bbb7b29e91fbf82efc634f817f74431` |
+| [gw040ns-validate-v1.2.0.sh](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/gw040ns-validate-v1.2.0.sh) | Script kiểm chứng phần cứng (`/usr/sbin/gw040ns-validate`) | `89811323b5801f687d4faa304d2b6675e1ea4bb82806262256b43a01289c271d` |
+| [SHA256SUMS](https://github.com/gianguyen14/gw040ns-openwrt/releases/download/v1.2.0-gw040ns/SHA256SUMS) | Checksum đầy đủ toàn bộ artifacts | — |
+
+Tất cả các bản phát hành trước và ảnh RAM-boot (`initramfs-kernel.bin`) có tại **[GitHub Releases](https://github.com/gianguyen14/gw040ns-openwrt/releases)**.
 
 ---
 
+<a id="hardware"></a>
 ## 🧩 Thông số Phần cứng
 
 | Thành phần | Phần cứng | Trạng thái (`v1.2.0`) |
@@ -47,46 +52,125 @@ Firmware **OpenWrt (Linux 6.18.54)** hoàn chỉnh cho GPON ONT **VNPT iGate GW0
 | **Flash** | **128 MiB** SPI-NAND (On-Die ECC) | ✅ Dual-Slot A/B (`30 MiB` Slot B) |
 | **Switch LAN** | MediaTek **MT7530** (`lan1..lan4` GbE DSA) | ✅ Hardware FDB/VLAN offload |
 | **Wi-Fi 6** | MediaTek **MT7916** AX3000 DBDC (`pcie0`) | ✅ `mt7915e` + EEPROM `+0x4c000` |
-| **Quang GPON** | **EN7571** BoB (I2C `0x70`) + xPON MAC/PHY | ✅ **O5 + OMCI + PPPoE** + R10 fail-closed |
+| **Quang GPON** | **EN7571** BoB (I2C `0x70`) + xPON MAC/PHY | ✅ **O5 + OMCI `generic` + PPPoE** + R10 fail-closed |
 | **LEDs & Nút** | 4 GPIO LEDs + 2 Wi-Fi LEDs + 3 nút | ✅ `gw040ns-gpon-guard` + `mt76` |
 
 ---
 
+<a id="quickstart"></a>
 ## ⚡ Thiết lập Nhanh (GPON + PPPoE VNPT)
 
 ```sh
-# 1. Đặt GPON Serial (in ở mặt đáy modem: VNPTxxxxxxxx)
+# 1. Đặt GPON Serial (in ở mặt đáy modem: VNPTxxxxxxxx) và OLT profile generic
 uci set omci.main.serial='VNPTxxxxxxxx'
 uci set omci.main.vendor_id='VNPT'
 uci set omci.main.olt_profile='generic'
+uci set omci.main.olt_profile_force='unspecified'
+uci set omci.main.hardware_version='GW040-NS'
+uci set omci.main.software_version_0='G040E5VN0T0203'
+uci set omci.main.software_version_1='G040E5VN0T0203'
+uci set omci.main.equipment_id='GW040-NS'
 uci commit omci
 omcictl apply
 /etc/init.d/gw040ns-gpon restart
 
-# 2. Kiểm tra O5 & VLAN do OLT cấp (ví dụ eth1.226)
+# 2. Kiểm tra O5 & VLAN do OLT cấp (ví dụ eth1.226 trên OLT VNPT Nokia ISAM)
 omcictl status | grep -E 'state|agent-operational|olt-profile|bosa-alarms'
 dmesg | grep -E 'OMCI Class 171|GEM port' | tail -n 20
 
-# 3. Cấu hình PPPoE WAN trên eth1.226
+# 3. Cấu hình PPPoE WAN trên eth1.226 (MTU 1492, IPv4/IPv6)
 uci set network.wan=interface
 uci set network.wan.proto='pppoe'
 uci set network.wan.device='eth1.226'
-uci set network.wan.username='<user_pppoe>'
-uci set network.wan.password='<pass_pppoe>'
-uci commit network && /etc/init.d/network restart
+uci set network.wan.username='YOUR_PPPOE_USER'
+uci set network.wan.password='YOUR_PPPOE_PASS'
+uci set network.wan.ipv6='auto'
+uci commit network
+/etc/init.d/network reload
+
+# 4. Kiểm chứng toàn diện 1 lệnh (chuẩn: PASS=9, WARN=0, FAIL=0)
+gw040ns-validate
 ```
 
 ---
 
+<a id="build"></a>
 ## 🛠️ Reproducible Build
+
+Yêu cầu máy Linux (Debian/Ubuntu) đã cài bộ công cụ biên dịch OpenWrt (`build-essential`, `git`, `python3`, `device-tree-compiler`, `swig`, `unzip`, `zstd`, `libncurses-dev`, `gawk`, `file`, `rsync`).
 
 ```sh
 git clone --object-format=sha256 https://github.com/gianguyen14/gw040ns-openwrt.git
 cd gw040ns-openwrt
+
+# 1. Clone OpenWrt đúng commit gốc, cập nhật feeds và áp toàn bộ overlay + config
+./scripts/apply-overlay.sh
+
+# 2. Biên dịch sạch và tự động kiểm định ảnh HDR2+FIT
 ./scripts/build.sh
+
+# Kiểm định offline bất kỳ ảnh sysupgrade.bin nào trước khi flash
+python3 ./scripts/verify-hdr2-fit.py releases/gw040-ns/openwrt-airoha-en7523-vnpt_gw040-ns-squashfs-sysupgrade.bin
 ```
 
-Xem chi tiết tùy chọn `ramboot` và CI verification tại [.github/workflows/build-firmware.yml](.github/workflows/build-firmware.yml) và [.github/workflows/ci-verify.yml](.github/workflows/ci-verify.yml).
+---
+
+<a id="docs"></a>
+## 📚 Chi tiết Kỹ thuật & Tài liệu (Nâng cao)
+
+<details>
+<summary><b>1. An toàn Quang học R9/R10, Boot (`START=99`) & Chống Deadlock (`950-31`)</b></summary>
+
+- **Bảo vệ phân vùng gốc & Dual-Slot:** 7 phân vùng gốc (`bootloader`, `romfile`, `tclinux`, `config`, `userdata`, `safedata`, `reservearea`) bị khóa `read-only` cứng trong DTB; `bootflag` tách thành đúng **1 eraseblock 128 KiB cô lập (`0x06fc0000`)**.
+- **An toàn quang học R9/R10 fail-closed:** Giữ laser tắt (TX dark) khi chưa có calibration EN7571 (`+0x140477`) hoặc chưa cấu hình GPON Serial; kiểm tra lỗi I2C, giới hạn rogue clear, tự khóa TX khi cảnh báo công suất/dòng bias cao, tắt laser sạch khi shutdown/reboot.
+- **Kích hoạt O5 an toàn lúc khởi động (`START=99`):** Tham số kernel `en7523_allow_ext_preamble` mặc định là `0` (quyền `0600`); `/etc/init.d/gw040ns-gpon` chỉ mở sau khi LAN/SSH/LuCI đã lên, EN7571 báo `ready=1 tx_fault=0`, có Serial hợp lệ và được bảo vệ bằng **crash-sentinel 15 giây**.
+- **Bảo vệ `/overlay` khi mất điện (`81_gw040ns_overlay_guard`):** Nếu JFFS2 gặp lỗi I/O sau mất điện đột ngột, tự động chuyển sang `ramoverlay` tạm để giữ SSH/LuCI cứu hộ — **tuyệt đối không tự ý xóa `/overlay`**.
+- **Chống deadlock Hardware Flowtable (`950-31`):** Từ chối `TC_SETUP_BLOCK`/`TC_SETUP_FT` (`-EOPNOTSUPP`) trên `eth1` (GPON WAN), giữ mặc định `flow_offloading=1` + `flow_offloading_hw=0`.
+
+</details>
+
+<details>
+<summary><b>2. Chuỗi Patch Tối ưu Dataplane (`950-32`..`950-39`)</b></summary>
+
+| Patch | Tối ưu | Xác minh |
+| :--- | :--- | :--- |
+| `950-32` | Khởi tạo GPON S1 Sleep Window (`GPON_SLEEP_CNT=0xffffffff`, `GPON_SLEEP_GLB_CFG BIT(30)`) | Phần cứng |
+| `950-33` | Sửa đơn vị token bucket shift EN7523 WAN egress trTCM (`1024 << shift`: `CBS=5`, `PBS=6`) | Phần cứng |
+| `950-34` | Xuất chỉ-đọc 6 thanh ghi QDMA congestion & PSE buffer qua `ethtool -S eth1` | Phần cứng |
+| `950-35` | WAN BQL `min_limit=32768`, cô lập OMCI `skip_bql`, sửa `wake_netdev_txqs()`, `dma_wmb()` | Phần cứng |
+| `950-36` | Gom `netdev_tx_completed_queue()` theo TX subqueue mỗi NAPI poll ngoài `q->lock` | Phần cứng + C test |
+| `950-37` | Bộ phân loại dịch vụ GPON **RCU O(1)** (`vid_map[0..4095]` + slow-path + OOM fallback) | Phần cứng + C test |
+| `950-38` | Chuyển 25 hot-path TX counters sang per-CPU `u64_stats_sync` (tránh contention `atomic64_t`) | Phần cứng |
+| `950-39` | `dma_sync_single_for_cpu(..., len, dir)` đúng độ dài gói RX (~90% ít cache invalidation) | Phần cứng |
+| SMP/Sysctl | Gán động IRQ `airoha_eth.0`/`airoha_eth.4` → CPU1 (tách khỏi `mt7915e` trên CPU0) | Phần cứng |
+
+</details>
+
+<details>
+<summary><b>3. Danh mục 7 Tài liệu Kỹ thuật (`docs/`)</b></summary>
+
+| Tài liệu | Nội dung |
+| :--- | :--- |
+| [docs/hardware-and-flash.md](docs/hardware-and-flash.md) | Sơ đồ phần cứng EN7523/EN7571/MT7916, bảng phân vùng 128 MiB SPI-NAND, offset calibration, GPIO/LED & MT7530 |
+| [docs/bootloader-and-recovery.md](docs/bootloader-and-recovery.md) | U-Boot gốc (`G040E500000003`), định dạng `HDR2`+FIT, giới hạn RAM `21.97 MiB`, Failsafe (**LAN 1**) & `81_gw040ns_overlay_guard` |
+| [docs/installation-and-rollback.md](docs/installation-and-rollback.md) | Sao lưu 12 MTD, cài đặt lần đầu vào Slot B, `sysupgrade`, quay về FW gốc bằng `gw040ns-bootflag stock` |
+| [docs/gpon-omci-and-patches.md](docs/gpon-omci-and-patches.md) | Kiến trúc stack GPON/OMCI, danh mục chuỗi patch `950-01`..`950-39`, giải mã VLAN Class 171 & đèn LED |
+| [docs/v1.2.0-optimization-report.md](docs/v1.2.0-optimization-report.md) | Báo cáo tối ưu hóa `v1.2.0`, ma trận tăng tốc phần cứng (PPE, BQL, RCU, Per-CPU, WED, DSA) & SQM |
+| [docs/mesh-multiwan-ppsk.md](docs/mesh-multiwan-ppsk.md) | Cấu hình EasyMesh (`prplmesh`), Roaming (`usteer`), PPSK (`wpad-openssl`), Multi-WAN & `bridger` |
+| [docs/R10-INDEPENDENT-AUDIT.md](docs/R10-INDEPENDENT-AUDIT.md) | Báo cáo kiểm toán độc lập an toàn quang học & boot R10 |
+
+</details>
+
+<details>
+<summary><b>4. Ghi nhận & Tham khảo Cộng đồng</b></summary>
+
+- [realldz/econet-42x6-openwrt](https://github.com/realldz/econet-42x6-openwrt) — Nền tảng EN7523 kernel 6.18, xPON/OMCI stack, `omci-agent` & `luci-app-omci`.
+- [Sirherobrine23/airoha_kernel](https://github.com/Sirherobrine23/airoha_kernel) & [Cris7015/xr500v-openwrt](https://github.com/Cris7015/xr500v-openwrt) — Tham chiếu thanh ghi GPON/QDMA/S1 sleep trên họ SoC EcoNet/Airoha.
+- [ResearcherPT/openwrt-gw040ns](https://github.com/ResearcherPT/openwrt-gw040ns) & [ResearcherPT/vnptmodemresearch](https://github.com/ResearcherPT/vnptmodemresearch) — Nghiên cứu phần cứng, `reservearea` và nền tảng GW040-NS.
+- [idiazraz/alphawrt-gn630e](https://github.com/idiazraz/alphawrt-gn630e) & [idiazraz/gn630v-alphawrt](https://github.com/idiazraz/gn630v-alphawrt) — Các bản vá an toàn quang EN7571, O3–O5, OMCC encryption & RX ring.
+- [Ming2k8-Coder/GW040-NS_openwrt](https://github.com/Ming2k8-Coder/GW040-NS_openwrt) — Nghiên cứu cộng đồng GW040-NS.
+
+</details>
 
 ---
 
@@ -102,4 +186,4 @@ Mọi đóng góp về kernel patch, tối ưu OMCI/GPON, hoặc tài liệu đ�
 
 ## 📄 Giấy phép
 
-Phát hành theo giấy phép **[MIT License](LICENSE)** (riêng phần kernel patch & overlay tuân theo `GPL-2.0-or-later` của nhân Linux/OpenWrt).
+Phát hành theo giấy phép **[MIT License](LICENSE)** (riêng phần kernel patch & overlay tuân theo `GPL-2.0-or-later` khi tích hợp vào OpenWrt).
