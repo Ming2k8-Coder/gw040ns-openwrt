@@ -196,3 +196,11 @@ Pull Requests for kernel patches, OMCI/GPON improvements, and documentation are 
 ## 📄 License
 
 Licensed under the **[MIT License](LICENSE)** (kernel patches and OpenWrt overlay components follow `GPL-2.0-or-later`). `igate-logo.png` is vector-traced from VNPT iGate product branding; `openwrt-logo.png` is the OpenWrt project icon.
+
+---
+
+## ⚖️ Legal Disclaimer
+
+- **Independent Community Project:** This repository is an independent open-source project and is **not affiliated with, endorsed by, or sponsored by** VNPT, VNPT Technology, Airoha, or MediaTek. All trademarks are referenced solely to identify hardware compatibility.
+- **Hardware Ownership & ISP Compliance:** Use only on hardware you legally own. Users are solely responsible for complying with local regulations and ISP terms of service, keeping their device's legitimate GPON Serial, and never spoofing network identifiers.
+- **No Warranty (AS-IS):** Software and documentation are provided "AS IS" under the MIT License without warranty of any kind. Authors and contributors accept no liability for hardware damage (bricking), service disruption, or any damages arising from use.

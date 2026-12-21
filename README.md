@@ -196,3 +196,11 @@ Mọi đóng góp về kernel patch, tối ưu OMCI/GPON, hoặc tài liệu đ�
 ## 📄 Giấy phép
 
 Phát hành theo giấy phép **[MIT License](LICENSE)** (riêng phần kernel patch & overlay tuân theo `GPL-2.0-or-later` khi tích hợp vào OpenWrt). Logo `igate-logo.png` được vẽ lại vector từ nhãn hiệu sản phẩm VNPT iGate; `openwrt-logo.png` là biểu tượng dự án OpenWrt.
+
+---
+
+## ⚖️ Miễn trừ Trách nhiệm & Pháp lý (Disclaimer)
+
+- **Dự án cộng đồng độc lập:** Kho mã nguồn này là dự án nghiên cứu & phát triển mã nguồn mở độc lập, **không liên kết, không được tài trợ hay chứng thực** bởi VNPT, VNPT Technology, Airoha hay MediaTek. Các nhãn hiệu được nhắc tới chỉ nhằm mục đích mô tả khả năng tương thích phần cứng.
+- **Quyền sở hữu thiết bị & tuân thủ ISP:** Chỉ sử dụng trên phần cứng do bạn sở hữu hợp pháp. Người dùng tự chịu trách nhiệm tuân thủ điều khoản dịch vụ của nhà mạng (ISP), giữ nguyên GPON Serial hợp lệ của thiết bị và không giả mạo định danh trên mạng viễn thông.
+- **Không bảo đảm (AS-IS):** Phần mềm và tài liệu được cung cấp nguyên trạng theo giấy phép MIT, không kèm bất kỳ bảo đảm nào; tác giả và cộng tác viên không chịu trách nhiệm đối với hư hỏng phần cứng (brick), mất kết nối hoặc thiệt hại phát sinh trong quá trình sử dụng.
