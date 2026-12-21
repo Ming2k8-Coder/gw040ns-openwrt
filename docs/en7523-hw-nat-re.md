@@ -1,0 +1,186 @@
+# GW040-NS stock `hw_nat.ko`: reverse-engineering notes (v1.3.0-exp3)
+
+These notes answer the questions the v1.3.0 HW-NAT work depends on: FOE
+entry stride, `TB_CFG` BIT(3), IPv4/IPv6 field offsets, and how the stock
+driver starts, stops and clears the PPE.
+
+All findings are **[STOCK-RE]**: they come from disassembling the stock
+firmware binaries. None of them was observed on a running modem. The binary
+itself is proprietary and is **not** in this repository or in any release.
+Only addresses and short descriptions are quoted here.
+
+## 0. Provenance
+
+| Item | Value |
+|---|---|
+| Source | `rootfs` squashfs extracted from the GW040-NS MTD dump (private) |
+| Module | `/lib/modules/hw_nat.ko`, "Ralink Hardware NAT v2.01", license=Proprietary, not stripped |
+| SHA-256 | `08d7e292386f7ee6304a1a41ef829b046f9e5a17c6334836edb281ef4891a989` |
+| Same file | byte-identical to the `G040E5VN…` firmware image extract (`userfs/profile.cfg` names `GW040-NS`, `TCSUPPORT_CPU_EN7523=y`, `TCSUPPORT_RA_HWNAT=y`) |
+| Tool | `arm-linux-gnueabi-objdump -dr` (relocations resolved), `readelf -r` |
+| Addresses | `.text` offsets inside the module (no load address) |
+
+## 1. Entry size is 64 bytes on GW040-NS
+
+**How the module is loaded.** `usr/script/lib_modules`, function
+`modules_insmod_hw_nat()`, runs
+`insmod /lib/modules/hw_nat.ko SRAM_FOE_NUM=7` when
+`TCSUPPORT_CPU_EN7523` is set. `PPE_FOE_LEN` is **not** passed.
+
+**Module parameter defaults.** The `__param` table and `.data` give:
+
+| Parameter | Variable | Default |
+|---|---|---|
+| `PPE_FOE_LEN` | `.data+0x18` | **0x40 = 64** |
+| `SRAM_FOE_NUM` | `.data+0x10` | 16 (7 from insmod) |
+| `FOE_NUM` | `.data+0x08` | 16 |
+| `PPE_TYPE` | `.data+0x20` | 3 |
+
+`gPpeFoeSize` is `.data+0x1c`, also 64.
+
+**`init_module`, EN7523 branch** (taken when `GET_HIR()` is 10 or 12):
+
+- `0x325c`: `SRAM_FOE_NUM == 7` → `0x41b4` prints
+  "SRAM_FOE_NUM=%d, means PPE_FOE_NUM=512" and sets the SRAM entry count to
+  512.
+- `0x41cc`–`0x41dc`: `gPpeFoeSize = PPE_FOE_LEN` (64). The DRAM entry count
+  is capped at 16384 for 64 B (8192 for 80 B, `0x42b4`).
+- `0x3de4`/`0x40ac`: with 512 SRAM entries it prints
+  "EN7523 PPE SRAM HW default setting is 512 at 64byte".
+- `0x3cb0`: `foeSize == 64` → `0x4124`: `TB_CFG(0xbfb50e1c) &= ~BIT(3)`.
+  `foeSize == 80` → `0x3cc4`: `|= BIT(3)`.
+
+**Conclusion.** The GW040-NS stock firmware runs the PPE with **64-byte
+entries, 512 SRAM entries and `TB_CFG` BIT(3) = 0**. That is what 950-40
+programs (`PPE_TB_ENTRY_SIZE_MASK` from `PPE_ENTRY_SIZE == 80`, which is 0).
+
+## 2. Field offsets (64-byte layout)
+
+The print helpers `ipv4_hnapt_print()`, `ipv6_3_5t_print()` and
+`dslite_4to6_print()` are word-indexed templates. `ipv6_3_5t_print()` prints
+up to 20 words, i.e. the **80-byte** IPv6 template (data@52, ib2@56,
+SP_TAG@60, full SMAC). This is the template b04cf6cb cites. It is used only
+when `foeSize == 80`. On GW040-NS it never applies (§1).
+
+The offsets the hardware really uses come from the code that **fills**
+entries. In `PpeFillInL2Info()` (`0x1b470`), `FoeSetMacInfo(p, mac)` stores
+`mac[0..3]` big-endian at `p+0..3` and `mac[4..5]` at `p+7, p+6`.
+
+- **IPv4 HNAPT** (generic branch `0x1b4f0`, and `0x1b6f0`):
+  - DMAC at +48;
+  - SMAC at +56;
+  - vlan1 at +44, etype/SP_TAG at +46;
+  - vlan2 at +52;
+  - PPPoE id at +60.
+
+  With `ib2` = word 4 (+16) and `data` = word 10 (+40), this matches the
+  `ipv4_hnapt_print()` labels and 950-40's
+  `static_assert`s (`ipv4.ib2 @16`, `ipv4.data @40`, `ipv4.l2.etype @46`).
+- **IPv6, 64 bytes** (branch `0x1b654`, taken only when
+  `gPpeFoeSize == 64`):
+  - SMAC is **not** stored. Its index from `find_and_update_shrink_table()`
+    goes into byte 62 bits [4:0] (SMAC_ID).
+  - DMAC is at +52.
+  - Halfwords at +48 (vlan1), +50 (etype/SP_TAG), +56 (vlan2) and +60
+    (PPPoE).
+
+  With `data` at word 10 (+40) and `ib2` at word 11 (+44), this is exactly
+  950-40's `ipv6.data @40`, `ipv6.ib2 @44`, `ipv6.l2.etype @50`, and
+  upstream's 64-byte `airoha_foe_mac_info` with `smac_id`.
+
+### b04cf6cb verdict
+
+b04cf6cb ("fix the EN7523 IPv6 FOE entry layout", 80-byte IPv6 arm, full
+SMAC) is correct for a firmware that loads `hw_nat.ko` with
+`PPE_FOE_LEN=80`. The cited Zyxel EX3501-T0 print helper is the same
+80-byte template. It is **wrong for GW040-NS**, which runs 64-byte entries.
+Cherry-picking it would make `sizeof(struct airoha_foe_entry)` 80 while the
+table is 64-byte. **Not cherry-picked.**
+
+If a later release wants 80-byte entries, it has to switch the entire table
+format: `PPE_ENTRY_SIZE`, `TB_CFG` BIT(3), SRAM entry count 256, and every
+`static_assert`. b04cf6cb alone is not enough.
+
+## 3. Starting, stopping and clearing the PPE
+
+Register-access helpers: `RegModifyBits(addr, val, bit, width)` (`0xc23c`),
+`get_frame_engine_data` / `set_frame_engine_data`. `PPE_GLO_CFG` is
+`0xbfb50e00`.
+
+| Function | What it does to `PPE_GLO_CFG` |
+|---|---|
+| `init_module` `0x3af8`–`0x3be4` | sets bit 1, 8, 9, 6; clears 5, 4, 3, 2; (HIR 10/12: sets 15); **EN (bit 0) last** |
+| `init_module` `0x3fcc` | bits 16, 17 |
+| `cleanup_module` `0x42c8` | `SetGdmaFwd(0)` (GDM forwarding away from the PPE, via `fe_core` hooks) **first**, then `PpeSetCacheEbl(0)`, then **EN cleared first** of the GLO_CFG bits |
+| `ecnt_ppe_do_nptv6_mode` | bit 17 only |
+| any other function | read only (bit 6, bit 17) |
+
+Findings:
+
+- **Stock never stops the engine at runtime.** EN is written only at module
+  init and exit.
+- **Stock never polls BUSY (bit 31).** There is no BUSY read anywhere, and
+  no delay between clearing EN and the following writes.
+- On unload, stock first **stops feeding packets into the PPE** (GDM forward
+  config, `SetGdmaFwd(0)`) and only then clears EN.
+- On load: tables are set, EN is set, then the SRAM table is wiped
+  (`FoeDelSramEntryAll`, `0x3d60`, EN7523 only). GDM forwarding to the PPE
+  (`SetGdmaFwd(1)`) is enabled **last**.
+
+### SRAM port
+
+- `sramSetEntryValue` (`0xc6c0`): `RAM_CTRL(0xbfb50f1c) = (idx<<8)&0xffff00 | WR | REQ`,
+  then polls `ACK` (bit 31) up to 10 times with no delay. On timeout it
+  returns `-ETIME`.
+- `sramGetEntryValue` (`0xc738`): the same with `REQ` only.
+- `sramSetOneEntry` (`0xc7b0`): writes `RAM_ENTRY[0..foeSize/4-1]`
+  (`0xbfb50f20+`).
+- `setPpeEntry` (`0xc7f8`), under a spinlock with IRQs off: `memcpy` into the
+  DRAM shadow at `PpeFoeBase + idx*foeSize`, then pushes it through the SRAM
+  port.
+- `FoeDelSramEntryAll` (`0xccec`, EN7523 only), under a spinlock with IRQs
+  off: for every SRAM index, zero the shadow, write `RAM_ENTRY[0]=0` (only
+  `ib1`) and commit. Called at init with **EN set**.
+- `hwnat_delete_foe_entry_unlock` (`0x19198`) deletes one entry at runtime by
+  zeroing the whole entry and `setPpeEntry`. **The engine stays running.**
+- `ppeCacheClearAll` / `ppeCacheClearOne` (`0xf34`) return immediately on
+  HIR 10/12. EN7523 has no PPE cache to flush.
+
+What this means for 950-40:
+
+| Stock fact | Consequence for 950-40 |
+|---|---|
+| SRAM port used only with EN=1 | Use with EN=0 is **unverified**. exp3 adds a canary self-test and fails closed. Upstream's probe-time `airoha_ppe_flush_sram_entries()` already writes the SRAM with EN=0, so a GW040-NS dmesg without "failed to flush SRAM entry" would show that *writes* are ACKed while stopped. |
+| BUSY never used | BUSY semantics are unknown. exp3 adds a 20 ms settle gap plus a second read-back, and counts `late_writeback`. |
+| Deletes in place under traffic | The vendor relies on a write-back never restoring a deleted entry. That is consistent with an **ib1-only** write-back (INFERRED). Under a full-entry write-back profile, stock deletes would be unreliable too (twin vector PPE-BIND-01). |
+| SRAM wiped at init | exp3: the first engine start goes through the same wipe + verify gate. Before exp3, `hw_init` started the engine on whatever the SRAM held. |
+| GDM forward redirected before EN clear | Not adopted. v1.2.0 already runs with LAN GDM → PPE1 and EN=0 ([HW], v1.2.0 state). Redirecting the GDM forward would change a verified datapath. It is kept as an option for a later A/B test. |
+
+## 4. `TB_CFG` / `TB_HASH_CFG` and the chip ID
+
+Stock compares `GET_HIR()` with 10 and with 12. Two clues say EN7523 is
+**HIR 12** (**[INFERRED]**):
+
+- `thermal.ko` (driver version string `7523.3.20220609`, messages
+  "en7523 CPU reported temperature") initialises only when `GET_HIR() == 12`.
+- In `hw_nat.ko`, `0x3d84` sends HIR 12 to `0x3ffc`. That branch sets
+  `TB_CFG` bits 31 and 30 and `TB_HASH_CFG(0xe50)` bit 24, then bit 29
+  (`0x3dc8`). HIR 10 clears bit 30 instead.
+
+950-40 sets `TB_CFG` 31/30/29 (`EN7523_PPE_SRAM_TABLE_EN`, `DRAM_TABLE_EN`,
+`SRAM_HASH1_EN`), the same as stock HIR 12. It does **not** set
+`TB_HASH_CFG` bit 24. That bit is unknown on EN7523 (on EN7581 it is
+`DRAM_HASH1_EN`). It can only change hash placement and capacity, not
+forwarding safety, so it is left as is. Check: the read-only `devmem` line in
+`tests/twin/run_ppe_vectors.sh --target device`.
+
+## 5. QDMA congestion (58c59825 context)
+
+- Our driver sets `REG_TXQ_CNGST_CFG` (QDMA+0x10a0) `DROP_EN | DEI_DROP_EN`.
+- Stock `qdma_wan.ko` (EN7516-family QDMA code) configures TXQ congestion
+  at runtime through `qdma_set_txq_cngst_cfg` and its `qdmamgr_wan` ioctls.
+  The stock scripts toggle `/proc/tc3162/fe_dyn_qdma_wan_txq_cngst`
+  (`cache_on.sh` writes 0, `cache_off.sh` writes 1).
+- The stock run-time value cannot be read from a static image.
+
+See `docs/v130-exp3-upstream-review.md` §2.

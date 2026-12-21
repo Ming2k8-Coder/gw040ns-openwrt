@@ -1,0 +1,379 @@
+{
+ "generator": "tests/twin/ppe_ref_model.py",
+ "note": "expected values are model outputs under the named hardware profile, not hardware observations",
+ "schema": "en7523-ppe-vectors/1",
+ "vectors": [
+  {
+   "expect_by_profile": {
+    "believed": {
+     "read_ack": true,
+     "read_matches": true,
+     "write_ack": true
+    },
+    "busy_short_bounded": {
+     "read_ack": true,
+     "read_matches": true,
+     "write_ack": true
+    },
+    "busy_short_ib1": {
+     "read_ack": true,
+     "read_matches": true,
+     "write_ack": true
+    },
+    "busy_short_unbound": {
+     "read_ack": true,
+     "read_matches": true,
+     "write_ack": true
+    },
+    "sram_silent": {
+     "read_ack": true,
+     "read_matches": true,
+     "write_ack": true
+    },
+    "sram_timeout": {
+     "read_ack": true,
+     "read_matches": true,
+     "write_ack": true
+    }
+   },
+   "id": "PPE-SRAM-01",
+   "title": "SRAM port round trip, engine running (stock FoeDelSramEntryAll path: VERIFIED-STOCK-RE usage)"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "read_ack": true,
+     "read_matches": true,
+     "write_ack": true
+    },
+    "busy_short_bounded": {
+     "read_ack": true,
+     "read_matches": true,
+     "write_ack": true
+    },
+    "busy_short_ib1": {
+     "read_ack": true,
+     "read_matches": true,
+     "write_ack": true
+    },
+    "busy_short_unbound": {
+     "read_ack": true,
+     "read_matches": true,
+     "write_ack": true
+    },
+    "sram_silent": {
+     "read_ack": true,
+     "read_matches": false,
+     "write_ack": true
+    },
+    "sram_timeout": {
+     "read_ack": false,
+     "read_matches": false,
+     "write_ack": false
+    }
+   },
+   "id": "PPE-SRAM-02",
+   "title": "SRAM port round trip, engine stopped (UNVERIFIED: profile field sram_stopped)"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "selftest_pass": true
+    },
+    "busy_short_bounded": {
+     "selftest_pass": true
+    },
+    "busy_short_ib1": {
+     "selftest_pass": true
+    },
+    "busy_short_unbound": {
+     "selftest_pass": true
+    },
+    "sram_silent": {
+     "selftest_pass": false
+    },
+    "sram_timeout": {
+     "selftest_pass": false
+    }
+   },
+   "id": "PPE-SRAM-03",
+   "title": "exp3 SRAM canary self-test with engine stopped"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "commit": "committed",
+     "fwd_after_delete": 257,
+     "fwd_after_rewrite": 257,
+     "fwd_before": 257
+    },
+    "busy_short_bounded": {
+     "commit": "committed",
+     "fwd_after_delete": 257,
+     "fwd_after_rewrite": 257,
+     "fwd_before": 257
+    },
+    "busy_short_ib1": {
+     "commit": "committed",
+     "fwd_after_delete": "cpu",
+     "fwd_after_rewrite": 261,
+     "fwd_before": 257
+    },
+    "busy_short_unbound": {
+     "commit": "committed",
+     "fwd_after_delete": "cpu",
+     "fwd_after_rewrite": 261,
+     "fwd_before": 257
+    },
+    "sram_silent": {
+     "commit": "committed",
+     "fwd_after_delete": 257,
+     "fwd_after_rewrite": 257,
+     "fwd_before": 257
+    },
+    "sram_timeout": {
+     "commit": "committed",
+     "fwd_after_delete": 257,
+     "fwd_after_rewrite": 257,
+     "fwd_before": 257
+    }
+   },
+   "id": "PPE-BIND-01",
+   "title": "bind, invalidate-first rewrite to new GEM, delete"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "counters": {
+      "flush_verify_fail": 0,
+      "late_writeback": 0,
+      "sram_selftest_fail": 0,
+      "wipe_retry": 0
+     },
+     "engine_on": true,
+     "fault": false,
+     "result": "restarted",
+     "stale_forwarding_after_flush": false
+    },
+    "busy_short_bounded": {
+     "counters": {
+      "flush_verify_fail": 0,
+      "late_writeback": 1,
+      "sram_selftest_fail": 0,
+      "wipe_retry": 1
+     },
+     "engine_on": true,
+     "fault": false,
+     "result": "restarted",
+     "stale_forwarding_after_flush": false
+    },
+    "busy_short_ib1": {
+     "counters": {
+      "flush_verify_fail": 0,
+      "late_writeback": 0,
+      "sram_selftest_fail": 0,
+      "wipe_retry": 0
+     },
+     "engine_on": true,
+     "fault": false,
+     "result": "restarted",
+     "stale_forwarding_after_flush": false
+    },
+    "busy_short_unbound": {
+     "counters": {
+      "flush_verify_fail": 0,
+      "late_writeback": 0,
+      "sram_selftest_fail": 0,
+      "wipe_retry": 0
+     },
+     "engine_on": true,
+     "fault": false,
+     "result": "restarted",
+     "stale_forwarding_after_flush": false
+    },
+    "sram_silent": {
+     "counters": {
+      "flush_verify_fail": 1,
+      "late_writeback": 0,
+      "sram_selftest_fail": 1,
+      "wipe_retry": 0
+     },
+     "engine_on": false,
+     "fault": true,
+     "result": "EIO",
+     "stale_forwarding_after_flush": false
+    },
+    "sram_timeout": {
+     "counters": {
+      "flush_verify_fail": 1,
+      "late_writeback": 0,
+      "sram_selftest_fail": 0,
+      "wipe_retry": 2
+     },
+     "engine_on": false,
+     "fault": true,
+     "result": "EIO",
+     "stale_forwarding_after_flush": false
+    }
+   },
+   "id": "PPE-FLUSH-01",
+   "title": "exp3 gate: stop, wait BUSY, wipe, verify, settle, re-verify, self-test, restart"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "counters": {
+      "flush_verify_fail": 0,
+      "late_writeback": 0,
+      "sram_selftest_fail": 0,
+      "wipe_retry": 0
+     },
+     "engine_on": true,
+     "fault": false,
+     "result": "restarted",
+     "stale_forwarding_after_flush": false
+    },
+    "busy_short_bounded": {
+     "counters": {
+      "flush_verify_fail": 0,
+      "late_writeback": 1,
+      "sram_selftest_fail": 0,
+      "wipe_retry": 1
+     },
+     "engine_on": true,
+     "fault": false,
+     "result": "restarted",
+     "stale_forwarding_after_flush": false
+    },
+    "busy_short_ib1": {
+     "counters": {
+      "flush_verify_fail": 0,
+      "late_writeback": 0,
+      "sram_selftest_fail": 0,
+      "wipe_retry": 0
+     },
+     "engine_on": true,
+     "fault": false,
+     "result": "restarted",
+     "stale_forwarding_after_flush": false
+    },
+    "busy_short_unbound": {
+     "counters": {
+      "flush_verify_fail": 0,
+      "late_writeback": 0,
+      "sram_selftest_fail": 0,
+      "wipe_retry": 0
+     },
+     "engine_on": true,
+     "fault": false,
+     "result": "restarted",
+     "stale_forwarding_after_flush": true
+    },
+    "sram_silent": {
+     "counters": {
+      "flush_verify_fail": 1,
+      "late_writeback": 0,
+      "sram_selftest_fail": 1,
+      "wipe_retry": 0
+     },
+     "engine_on": false,
+     "fault": true,
+     "result": "EIO",
+     "stale_forwarding_after_flush": false
+    },
+    "sram_timeout": {
+     "counters": {
+      "flush_verify_fail": 1,
+      "late_writeback": 0,
+      "sram_selftest_fail": 0,
+      "wipe_retry": 2
+     },
+     "engine_on": false,
+     "fault": true,
+     "result": "EIO",
+     "stale_forwarding_after_flush": false
+    }
+   },
+   "id": "PPE-WB-01",
+   "title": "late write-back with no deadline released after the flush (adversary)"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "fwd_after_age": "cpu",
+     "state_after_age": 1
+    },
+    "busy_short_bounded": {
+     "fwd_after_age": "cpu",
+     "state_after_age": 1
+    },
+    "busy_short_ib1": {
+     "fwd_after_age": "cpu",
+     "state_after_age": 1
+    },
+    "busy_short_unbound": {
+     "fwd_after_age": "cpu",
+     "state_after_age": 1
+    },
+    "sram_silent": {
+     "fwd_after_age": "cpu",
+     "state_after_age": 1
+    },
+    "sram_timeout": {
+     "fwd_after_age": "cpu",
+     "state_after_age": 1
+    }
+   },
+   "id": "PPE-AGE-01",
+   "title": "hardware aging of a bound entry (UNVERIFIED)"
+  },
+  {
+   "expect_by_profile": {
+    "believed": {
+     "dma_byte_offset_from_foe_dma": 33088,
+     "entry_size": 64,
+     "hw_idx": 16389,
+     "sw_idx": 517,
+     "tb_base_offset": 32768
+    },
+    "busy_short_bounded": {
+     "dma_byte_offset_from_foe_dma": 33088,
+     "entry_size": 64,
+     "hw_idx": 16389,
+     "sw_idx": 517,
+     "tb_base_offset": 32768
+    },
+    "busy_short_ib1": {
+     "dma_byte_offset_from_foe_dma": 33088,
+     "entry_size": 64,
+     "hw_idx": 16389,
+     "sw_idx": 517,
+     "tb_base_offset": 32768
+    },
+    "busy_short_unbound": {
+     "dma_byte_offset_from_foe_dma": 33088,
+     "entry_size": 64,
+     "hw_idx": 16389,
+     "sw_idx": 517,
+     "tb_base_offset": 32768
+    },
+    "sram_silent": {
+     "dma_byte_offset_from_foe_dma": 33088,
+     "entry_size": 64,
+     "hw_idx": 16389,
+     "sw_idx": 517,
+     "tb_base_offset": 32768
+    },
+    "sram_timeout": {
+     "dma_byte_offset_from_foe_dma": 33088,
+     "entry_size": 64,
+     "hw_idx": 16389,
+     "sw_idx": 517,
+     "tb_base_offset": 32768
+    }
+   },
+   "id": "PPE-DMA-01",
+   "title": "DRAM table addressing (VERIFIED-SRC)"
+  }
+ ]
+}

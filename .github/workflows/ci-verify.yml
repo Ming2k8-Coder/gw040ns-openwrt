@@ -57,6 +57,9 @@ jobs:
       - name: EN7523 PPE engine-gate protocol model check (exhaustive interleavings + mutations)
         run: python3 tests/model_ppe_gate.py
 
+      - name: EN7523 PPE digital-twin vectors and runner
+        run: sh tests/test_twin_ppe.sh
+
       - name: Shell syntax, gw040ns-bootflag sandbox & platform.sh HDR2 CRC32 tests
         run: bash tests/test_shell_scripts.sh
 

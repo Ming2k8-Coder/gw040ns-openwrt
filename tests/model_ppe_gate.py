@@ -2,7 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """
 Exhaustive interleaving model check of the 950-40 EN7523 PPE fail-closed
-protocol (v1.3.0-exp2) against the exp1 protocol it replaces.
+protocol (v1.3.0-exp3, and exp2) against the exp1 protocol it replaces,
+under a set of HARDWARE BEHAVIOUR PROFILES (unverified assumptions).
+
+A PASS here is a statement about this model under one profile. It is not
+evidence about the hardware: which profile the EN7523 really follows is
+exactly what is still unverified (docs/en7523-hw-acceleration.md, sec 11;
+docs/en7523-ppe-twin-spec.md, hardware profiles).
 
 This is a model of the lock/ordering protocol in airoha_ppe.c, not the C
 code itself: every agent below mirrors one code path step by step, at the
@@ -30,7 +36,20 @@ Invariants
      and until offload is enabled again, the engine is off, so the PPE
      forwards nothing; enabling again re-wipes before restarting (E agent).
 
-The exp1 protocol must violate I1/I2 (the checker has teeth); exp2 must not.
+The exp1 protocol must violate I1/I2 (the checker has teeth); exp2 must not
+under the believed profile; exp3 must not under every profile except the
+documented residual ones (see PROFILES / EXPECT below).
+
+Hardware profiles (fields)
+  busy_covers_wb  PPE_GLO_CFG_BUSY stays set until every in-flight
+                  write-back has landed (wait_idle waits for it)
+  late_wb         'bounded': a write-back not covered by BUSY lands within
+                  the 20 ms settle gap; 'unbounded': it may land at any time
+  wb_scope        'full': the PPE may write the whole latched entry back;
+                  'ib1': only ib1 (state/timestamp), data words kept
+  sram_stopped    'works': SRAM port moves data with the engine stopped;
+                  'silent': it ACKs but moves nothing (reads return the
+                  REG_PPE_RAM_ENTRY contents last written, i.e. zeros)
 """
 import sys
 from collections import deque
@@ -63,10 +82,62 @@ def thaw(t):
     return s
 
 
+PROFILES = {
+    # name: (busy_covers_wb, late_wb, wb_scope, sram_stopped)
+    "believed":           (True,  "bounded",   "full", "works"),
+    "busy_short_bounded": (False, "bounded",   "full", "works"),
+    "busy_short_ib1":     (False, "unbounded", "ib1",  "works"),
+    "busy_short_unbound": (False, "unbounded", "full", "works"),
+    "sram_silent":        (True,  "bounded",   "full", "silent"),
+}
+
+# Expected verdicts (True = invariants hold). "residual" profiles are the
+# ones no software protocol can close: documented, never claimed safe.
+EXPECT = {
+    ("exp2", "believed"): True,
+    ("exp2", "busy_short_bounded"): False,
+    ("exp2", "sram_silent"): False,
+    ("exp3", "believed"): True,
+    ("exp3", "busy_short_bounded"): True,
+    ("exp3", "busy_short_ib1"): True,
+    ("exp3", "sram_silent"): True,
+}
+RESIDUAL = {("exp3", "busy_short_unbound")}
+
+
 class Model:
-    def __init__(self, exp2, drop=()):
-        self.exp2 = exp2
+    def __init__(self, exp2=None, drop=(), proto=None, profile="believed"):
+        if proto is None:
+            proto = "exp2" if exp2 else "exp1"
+        self.proto = proto
+        self.exp2 = proto in ("exp2", "exp3")   # exp2 gate present
+        self.exp3 = proto == "exp3"
+        (self.busy_covers, self.late_wb, self.wb_scope,
+         self.sram_stopped) = PROFILES[profile]
         self.drop = set(drop)     # mutation testing: protections removed
+
+    def silent(self, s):
+        return self.sram_stopped == "silent" and not s["engine"]
+
+    def observed_state(self, s):
+        # read-back through the SRAM port: a silent port returns the zeros
+        # last written to the data registers
+        return INVALID if self.silent(s) else s["ent"][0]
+
+    def decide(self, s, gen0, tries, live):
+        if "verify" in self.drop:
+            live = False
+        if live and tries < 2:
+            return ("f2", gen0, tries + 1)
+        if live:
+            s["fault"] = 1
+            s["engine"] = 0
+            return ("f6", gen0, "EIO")
+        if (gen0 == s["gen"] or "gen_check" in self.drop) and \
+                s["offload"] and not s["fault"]:
+            s["quiesced"] = 0
+            s["engine"] = 1
+        return ("f6", gen0, tries)
 
     # ---- shared helpers -------------------------------------------------
     def quiesce(self, s):
@@ -94,16 +165,21 @@ class Model:
             return ("f2", gen0, tries)
         if pc == "f2":
             if self.exp2 and s["inflight"] is not None and \
-                    "wait_idle" not in self.drop:
+                    self.busy_covers and "wait_idle" not in self.drop:
                 return None             # wait_idle: BUSY until write-back retires
             return ("f3", gen0, tries)
         if pc == "f3":
             if s["ppe_lock"] is not None:
                 return None
-            # exp1 invalidates only bound entries, exp2 zeroes everything;
-            # both end with the entry INVALID here
+            if self.exp2:
+                # zero the whole entry (data words too: gem None = PSE
+                # port 0, CPU); a silent SRAM port changes nothing
+                if not self.silent(s):
+                    s["ent"] = (INVALID, None)
+                return ("f4", gen0, tries)
+            # exp1 invalidates only bound entries (ib1)
             s["ent"] = (INVALID, s["ent"][1])
-            return ("f4", gen0, tries) if self.exp2 else ("x3", gen0, tries)
+            return ("x3", gen0, tries)
         if pc == "x3":                  # exp1: sleep, then 2nd pass
             return ("x4", gen0, tries)
         if pc == "x4":
@@ -113,20 +189,24 @@ class Model:
                 s["ent"] = (INVALID, s["ent"][1])
             return ("f6", gen0, tries)
         if pc == "f4":                  # independent read-back
-            live = s["ent"][0] != INVALID or s["engine"]
-            if "verify" in self.drop:
-                live = False
-            if live and tries < 2:
-                return ("f2", gen0, tries + 1)
+            live = self.observed_state(s) != INVALID or s["engine"]
+            if not live and self.exp3 and "settle" not in self.drop:
+                return ("f4s", gen0, tries)
+            if not live and self.exp3:
+                return ("f5", gen0, tries)
+            return self.decide(s, gen0, tries, live)
+        if pc == "f4s":                 # exp3: 20 ms settle gap
+            if self.late_wb == "bounded" and s["inflight"] is not None:
+                return None             # a bounded write-back lands first
+            return ("f4b", gen0, tries)
+        if pc == "f4b":                 # exp3: second read-back
+            live = self.observed_state(s) != INVALID or s["engine"]
             if live:
-                s["fault"] = 1
-                s["engine"] = 0
-                return ("f6", gen0, "EIO")
-            if (gen0 == s["gen"] or "gen_check" in self.drop) and \
-                    s["offload"] and not s["fault"]:
-                s["quiesced"] = 0
-                s["engine"] = 1
-            return ("f6", gen0, tries)
+                return self.decide(s, gen0, tries, live)
+            return ("f5", gen0, tries)
+        if pc == "f5":                  # exp3: SRAM port self-test
+            live = self.silent(s) and "selftest" not in self.drop
+            return self.decide(s, gen0, tries, live)
         if pc == "f6":
             s["fmutex"] = None
             return ("done", gen0, tries)
@@ -285,14 +365,18 @@ class Model:
             emit(h)
         if base["inflight"] is not None:
             def hw(s):
-                s["ent"] = s["inflight"]
+                if self.wb_scope == "full":
+                    s["ent"] = s["inflight"]
+                else:                   # ib1 only: data words kept
+                    s["ent"] = (s["inflight"][0], s["ent"][1])
                 s["inflight"] = None
                 return True
             emit(hw)
         return out
 
     def violation(self, s):
-        fwd = s["engine"] and s["ent"][0] == BIND
+        # gem None: data words zeroed (PSE port 0 = CPU), not a GPON egress
+        fwd = s["engine"] and s["ent"][0] == BIND and s["ent"][1] is not None
         if fwd:
             if s["ent"][1] != s["svc"] and s["O"] != "o2":
                 return "I1: PPE forwards on stale GEM %d (service now %d)" % (
@@ -338,39 +422,66 @@ class Model:
         return out[::-1]
 
 
-# Load-bearing under this model. wait_idle stands for the assumption that
-# PPE_GLO_CFG_BUSY (+1 ms) covers in-flight ib1 write-backs (HW-unverified).
+# Load-bearing under the believed profile. wait_idle stands for the
+# assumption that PPE_GLO_CFG_BUSY (+1 ms) covers in-flight write-backs.
 REQUIRED = ("quiesce_engine_off", "wait_idle")
+# exp3 additions, each load-bearing under the profile named
+REQUIRED_EXP3 = {"settle": "busy_short_bounded", "selftest": "sram_silent"}
 
 
 def main():
     ok = True
-    v, n, tr = Model(exp2=True).run()
+    v, n, tr = Model(proto="exp2").run()
     if v:
         ok = False
         print("FAIL exp2: %s (%d states)" % (v, n))
         print("\n".join(tr[-12:]))
     else:
-        print("PASS exp2 protocol: I1/I2 hold in all %d reachable states" % n)
+        print("PASS exp2 protocol (believed profile): I1/I2 hold in all %d reachable states" % n)
 
     # Mutation testing: remove one exp2 protection at a time. Each one the
     # model needs must produce a violation; the rest are reported as
     # defence in depth (not required under this model's assumptions).
     for m in ("quiesce_engine_off", "wait_idle", "verify", "gen_check",
               "quiesced_check", "live_gem_quiesce", "resume_wipe"):
-        vm, nm, _ = Model(exp2=True, drop=(m,)).run()
+        vm, nm, _ = Model(proto="exp2", drop=(m,)).run()
         print("  mutation -%-19s: %s" % (m, ("caught -> " + vm) if vm else
               "no violation (defence in depth under this model)"))
         if m in REQUIRED and not vm:
             ok = False
             print("FAIL: removing %s should be caught" % m)
 
-    v1, n1, _ = Model(exp2=False).run()
+    v1, n1, _ = Model(proto="exp1").run()
     if v1:
         print("PASS checker sensitivity: exp1 protocol violates -> %s (%d states)" % (v1, n1))
     else:
         ok = False
         print("FAIL checker found no violation in exp1 protocol (model has no teeth)")
+
+    print("Hardware behaviour profiles (model results, NOT hardware evidence):")
+    for proto in ("exp2", "exp3"):
+        for prof in PROFILES:
+            vp, np_, _ = Model(proto=proto, profile=prof).run()
+            holds = vp is None
+            key = (proto, prof)
+            if key in RESIDUAL:
+                tag = "RESIDUAL (documented, no software fix)"
+            elif key in EXPECT:
+                tag = "expected" if EXPECT[key] == holds else "UNEXPECTED"
+                if EXPECT[key] != holds:
+                    ok = False
+            else:
+                tag = "informational"
+            print("  %-4s %-18s: %-6s %-40s [%s] (%d states)" % (
+                proto, prof, "holds" if holds else "VIOL",
+                "" if holds else vp[:40], tag, np_))
+
+    for m, prof in REQUIRED_EXP3.items():
+        vm, _, _ = Model(proto="exp3", profile=prof, drop=(m,)).run()
+        print("  exp3 mutation -%-9s under %-18s: %s" % (
+            m, prof, ("caught -> " + vm) if vm else "NOT caught"))
+        if not vm:
+            ok = False
     return 0 if ok else 1
 
 

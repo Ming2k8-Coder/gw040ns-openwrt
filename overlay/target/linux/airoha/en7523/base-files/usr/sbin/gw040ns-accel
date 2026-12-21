@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# gw040ns-accel: manage EN7523 host-programmed PPE hardware offload (v1.3.0-exp2, 950-40)
+# gw040ns-accel: manage EN7523 host-programmed PPE hardware offload (v1.3.0-exp3, 950-40)
 #
 #   gw040ns-accel status [--json]   show switches, PPE state and counters
 #   gw040ns-accel enable            runtime-only enable (after safety pre-checks)

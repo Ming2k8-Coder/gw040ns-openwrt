@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# v1.3.0-exp2: invariants of the experimental EN7523 PPE offload (950-40).
+# v1.3.0-exp3: invariants of the experimental EN7523 PPE offload (950-40).
 # HW NAT must be off by default, never persistent across boot, upstream only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -30,6 +30,16 @@ grep -q 'READ_ONCE(ppe->en7523_quiesced)' "$P"
 grep -q 'airoha_ppe_en7523_count_live(ppe)' "$P"
 grep -q '^+		airoha_ppe_en7523_quiesce(ppe);$' "$P"
 ! grep -q 'airoha_ppe_en7523_schedule_flush' "$P"
+# 4c. exp3 gate hardening: first start through the verified gate (hw_init
+#     leaves EN off on EN7523), settle + re-verify, SRAM port self-test,
+#     no flush work queued after deinit.
+grep -q '^+		if (!airoha_is(eth, en7523))$' "$P"
+grep -q '^+static bool airoha_ppe_en7523_sram_selftest(struct airoha_ppe \*ppe)$' "$P"
+grep -q 'msleep(EN7523_PPE_SETTLE_MS);' "$P"
+grep -q 'atomic64_inc(&ppe->en7523_stats.sram_selftest_fail);' "$P"
+grep -q '^+	if (!ppe->en7523_dead)$' "$P"
+grep -q '^+	eth->ppe->en7523_dead = true;$' "$P"
+grep -q '^+		err = airoha_ppe_en7523_flush(ppe);$' "$P"
 # 5. 950-40 must not touch optical / PLOAM / OMCI sources
 ! grep -qE '^\+\+\+ b/drivers/net/ethernet/airoha/airoha_(xpon|ploam|gpon_omci)\.c' "$P"
 

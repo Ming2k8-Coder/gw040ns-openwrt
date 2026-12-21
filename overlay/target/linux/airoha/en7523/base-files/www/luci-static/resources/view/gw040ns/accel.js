@@ -46,7 +46,8 @@ return view.extend({
 			row(_('OMCI revalidation updates / drops'), (p.gpon_revalidate_update || 0) + ' / ' + (p.gpon_revalidate_drop || 0)),
 			row(_('Engine stops (disable / O5 loss / OMCI change)'), p.quiesce_events || 0),
 			row(_('Refused while engine stopped'), p.commit_quiesced || 0),
-			row(_('Flush runs / wiped bound entries / verify failures'), (p.flush_runs || 0) + ' / ' + (p.flushed_entries || 0) + ' / ' + (p.flush_verify_fail || 0))
+			row(_('Flush runs / wiped bound entries / verify failures'), (p.flush_runs || 0) + ' / ' + (p.flushed_entries || 0) + ' / ' + (p.flush_verify_fail || 0)),
+			row(_('Wipe retries / late write-backs / SRAM self-test failures'), (p.wipe_retry || 0) + ' / ' + (p.late_writeback || 0) + ' / ' + (p.sram_selftest_fail || 0))
 		]);
 	},
 

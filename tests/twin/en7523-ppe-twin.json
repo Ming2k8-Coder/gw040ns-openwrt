@@ -1,0 +1,191 @@
+{
+ "schema_version": 1,
+ "soc": "Airoha/EcoNet EN7523",
+ "board": "VNPT iGate GW040-NS",
+ "evidence_labels": {
+  "VERIFIED-HW": "observed on the GW040-NS",
+  "VERIFIED-STOCK-RE": "read from the stock firmware binaries (disassembly), not observed running",
+  "VERIFIED-SRC": "defined/used by our kernel source",
+  "INFERRED": "deduced, not directly shown",
+  "UNVERIFIED": "assumption; see hardware_profiles"
+ },
+ "peripherals": [
+  {
+   "name": "fe-ppe1",
+   "base": "0x1fb50c00",
+   "fe_base": "0x1fb50000",
+   "size": "0x400",
+   "status": "MODEL-SPEC (tests/twin/ppe_ref_model.py)",
+   "registers": [
+    {
+     "offset_fe": "0x0e00",
+     "name": "PPE_GLO_CFG",
+     "bits": {
+      "0": "EN - lookup engine enable",
+      "2,3,4,5": "cleared by stock init (L4/IP checksum drop, TTL drop, BSWAP)",
+      "6,8,9": "set by stock init (PSE_HASH_OFS, -, FLOW_DROP_UPDATE)",
+      "15": "set by stock init on HIR 10/12",
+      "16,17": "stock init/NPTv6 (bit17 = NPTv6 mode)",
+      "31": "BUSY (read-only)"
+     },
+     "evidence": "VERIFIED-SRC (linux-6.18.54 airoha_regs.h + 950-40); VERIFIED-STOCK-RE (GW040-NS hw_nat.ko from MTD dump, sha256 08d7e292...): EN written only in init_module (last) and cleanup_module (first); BUSY never polled by stock",
+     "unverified": [
+      "EN=0 under traffic stops every lookup and write-back",
+      "BUSY covers in-flight write-backs"
+     ]
+    },
+    {
+     "offset_fe": "0x0e1c",
+     "name": "PPE_TB_CFG",
+     "bits": {
+      "2:0": "DRAM_TB_NUM_ENTRY",
+      "3": "ENTRY_SIZE (0=64B,1=80B)",
+      "5:4": "SEARCH_MISS",
+      "13:12": "KEEPALIVE",
+      "11:6": "AGE_* enables",
+      "26:24": "SRAM_TB_NUM_ENTRY",
+      "29": "EN7523 SRAM_HASH1_EN",
+      "30": "EN7523 DRAM_TABLE_EN",
+      "31": "EN7523 SRAM_TABLE_EN",
+      "23:22,21:20,15:14": "EN7523 SRAM hash1/hash0, DRAM hash0 modes"
+     },
+     "evidence": "VERIFIED-SRC (linux-6.18.54 airoha_regs.h + 950-40); VERIFIED-STOCK-RE (GW040-NS hw_nat.ko from MTD dump, sha256 08d7e292...): foeSize 64 -> BIT(3) cleared (0x4124); HIR==12 sets 31,30,29 (0x3ffc/0x3dc8), HIR==10 clears 30",
+     "gw040ns": {
+      "entry_size": 64,
+      "sram_entries": 512,
+      "dram_table": "on if EN7523 is HIR 12 (INFERRED from thermal.ko)"
+     }
+    },
+    {
+     "offset_fe": "0x0e20",
+     "name": "PPE_TB_BASE",
+     "evidence": "VERIFIED-SRC (linux-6.18.54 airoha_regs.h + 950-40)",
+     "value": "foe_dma + 512*64 (DRAM table after the SRAM shadow)"
+    },
+    {
+     "offset_fe": "0x0e50",
+     "name": "PPE_TB_HASH_CFG",
+     "evidence": "VERIFIED-STOCK-RE (GW040-NS hw_nat.ko from MTD dump, sha256 08d7e292...): stock HIR==12 sets BIT(24); 950-40 does not touch it on EN7523 (capacity/collision only, no safety impact)"
+    },
+    {
+     "offset_fe": "0x0f1c",
+     "name": "PPE_RAM_CTRL",
+     "bits": {
+      "0": "REQ",
+      "1": "WR",
+      "23:8": "ENTRY index",
+      "30": "DUAL_SUCCESS",
+      "31": "ACK"
+     },
+     "protocol": "write RAM_ENTRY[0..15] (for WR), then RAM_CTRL=(idx<<8)|WR|REQ (or REQ), poll ACK",
+     "evidence": "VERIFIED-SRC (linux-6.18.54 airoha_regs.h + 950-40); VERIFIED-STOCK-RE (GW040-NS hw_nat.ko from MTD dump, sha256 08d7e292...): sramSetEntryValue/sramGetEntryValue (10 polls, no delay, -ETIME); used with EN=1 at init (FoeDelSramEntryAll) and at runtime",
+     "unverified": [
+      "ACK is cleared by a new request",
+      "port works with EN=0 (upstream probe-time flush relies on it for writes)"
+     ]
+    },
+    {
+     "offset_fe": "0x0f20",
+     "name": "PPE_RAM_ENTRY0..15",
+     "evidence": "VERIFIED-SRC (linux-6.18.54 airoha_regs.h + 950-40)",
+     "note": "latched data registers: keep the last value written or read"
+    },
+    {
+     "offset_fe": "0x0f34",
+     "name": "PPE cache control",
+     "evidence": "VERIFIED-STOCK-RE (GW040-NS hw_nat.ko from MTD dump, sha256 08d7e292...): ppeCacheClearAll/one return early on HIR 10/12 - no PPE cache flush on EN7523"
+    }
+   ]
+  }
+ ],
+ "foe_layout_64B": {
+  "ipv4_hnapt": {
+   "words": {
+    "0": "ib1",
+    "1": "ING SIPv4",
+    "2": "ING DIPv4",
+    "3": "ING SP|DP",
+    "4": "ib2 (INFO2)",
+    "5": "EG SIPv4",
+    "6": "EG DIPv4",
+    "7": "EG SP|DP",
+    "8,9": "rsv",
+    "10": "data (UDF|TSID|CHANNEL[15:11]=T-CONT|QID)",
+    "11": "vlan1[15:0] | etype/SP_TAG[31:16] = GEM",
+    "12": "DMAC[47:16]",
+    "13": "vlan2 | DMAC[15:0]",
+    "14": "SMAC[47:16]",
+    "15": "PPPoE | SMAC[15:0]"
+   },
+   "evidence": "VERIFIED-STOCK-RE (GW040-NS hw_nat.ko from MTD dump, sha256 08d7e292...) (ipv4_hnapt_print labels, PpeFillInL2Info) = 950-40 static_asserts"
+  },
+  "ipv6_5t_64B": {
+   "words": {
+    "0": "ib1",
+    "1-4": "SIPv6",
+    "5-8": "DIPv6",
+    "9": "SP|DP",
+    "10": "data",
+    "11": "ib2",
+    "12": "vlan1 | etype/SP_TAG",
+    "13": "DMAC[47:16]",
+    "14": "vlan2 | DMAC[15:0]",
+    "15": "PPPoE | SMAC_ID[4:0] (byte 62)"
+   },
+   "evidence": "VERIFIED-STOCK-RE (GW040-NS hw_nat.ko from MTD dump, sha256 08d7e292...) (PpeFillInL2Info 64-byte branch: SMAC index via find_and_update_shrink_table, DMAC at +52, halfwords at +48/+50/+56/+60) = 950-40 static_asserts (data@40, ib2@44, etype@50)"
+  },
+  "ipv6_80B_b04cf6cb": {
+   "note": "only with PPE_FOE_LEN=80 / TB_CFG BIT(3)=1: data@52, ib2@56, SP_TAG@60, full SMAC@72. GW040-NS stock loads hw_nat.ko with the default PPE_FOE_LEN=64, so b04cf6cb does not apply to this board.",
+   "evidence": "VERIFIED-STOCK-RE (GW040-NS hw_nat.ko from MTD dump, sha256 08d7e292...) (ipv6_3_5t_print is the 80-byte template; __param PPE_FOE_LEN default 0x40; rcS: insmod hw_nat.ko SRAM_FOE_NUM=7)"
+  }
+ },
+ "ib1": {
+  "state": "bits 29:28 (0 INVALID, 1 UNBIND, 2 BIND, 3 FIN)",
+  "packet_type": "27:25",
+  "timestamp": "14:0"
+ },
+ "ib2": {
+  "pse_port": "8:5 (2 = GDM2/GPON, 0 = CDM1/CPU)",
+  "pse_qos": "bit 9",
+  "nbq": "4:0"
+ },
+ "state_machines": {
+  "foe_entry": [
+   "INVALID -> UNBIND (hardware learn, engine on)",
+   "UNBIND -> BIND (driver commit)",
+   "BIND -> UNBIND (hardware aging, UNVERIFIED)",
+   "any -> INVALID (driver delete / wipe)"
+  ],
+  "engine_gate_exp3": [
+   "RUNNING --quiesce(O5 loss, OMCI change, GEM change, disable)--> STOPPED(EN=0, commits refused)",
+   "STOPPED --wait BUSY, wipe, verify, settle 20ms, re-verify, SRAM self-test--> RUNNING (if offload wanted, no newer stop) | LEFT_OFF | FAULT (latched until reboot)",
+   "first start: hw_init leaves EN=0, then the same gate"
+  ]
+ },
+ "hardware_profiles": {
+  "fields": {
+   "busy_covers_wb": "BUSY set until every in-flight write-back landed",
+   "wb_scope": "full | ib1 (what a write-back may overwrite)",
+   "late_wb": "bounded (within the 20 ms settle gap) | unbounded",
+   "sram_stopped": "works | silent (ACK, no data movement) | timeout (no ACK) with EN=0",
+   "ack_clear_on_req": "a new RAM_CTRL request clears ACK",
+   "en_clear_stops_lookup": "EN=0 makes the PPE pass every packet through to the CPU path",
+   "aging": "bind_to_unbind"
+  },
+  "profiles": [
+   "believed",
+   "busy_short_bounded",
+   "busy_short_ib1",
+   "busy_short_unbound",
+   "sram_silent",
+   "sram_timeout"
+  ],
+  "source": "tests/twin/ppe_ref_model.py PROFILES (authoritative), tests/model_ppe_gate.py PROFILES"
+ },
+ "qdma_notes": {
+  "REG_TXQ_CNGST_CFG": "QDMA+0x10a0: BIT31 DROP_EN, BIT30 DEI_DROP_EN (our driver sets both; 58c59825 clears them)",
+  "stock": "stock exposes /proc/tc3162/fe_dyn_qdma_wan_txq_cngst and qdmamgr_wan; scripts toggle it in cache_on.sh/cache_off.sh",
+  "evidence": "VERIFIED-SRC (linux-6.18.54 airoha_regs.h + 950-40); VERIFIED-STOCK-RE (GW040-NS rootfs from MTD dump, sha256 08d7e292...)"
+ },
+ "vectors": "tests/twin/ppe_vectors.json"
+}

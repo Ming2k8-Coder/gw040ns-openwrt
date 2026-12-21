@@ -1,0 +1,567 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""
+EN7523 PPE register-level reference model + test-vector generator for the
+EN7523 QEMU digital twin (v1.3.0-exp3).
+
+What this is
+  * A register-level model of the parts of the EN7523 PPE (FE base
+    0x1fb50000, PPE1 at FE+0x0c00) that the 950-40 fail-closed gate uses:
+    PPE_GLO_CFG (EN, BUSY), the SRAM port (RAM_CTRL / RAM_ENTRY[0..15]),
+    the 512-entry SRAM table and the DRAM (coherent DMA) table, FOE entry
+    state, the PPE fast path (lookup -> forward / latch -> write-back),
+    and aging.
+  * A replica of the driver's gate algorithm (airoha_ppe_en7523_flush(),
+    exp3) that talks to the model ONLY through MMIO reads/writes and DMA
+    table accesses, so the very same access trace can be replayed against
+    a QEMU device model or compared with a trace from the real modem.
+  * A generator of deterministic test vectors (tests/twin/ppe_vectors.json)
+    for each HARDWARE BEHAVIOUR PROFILE (tests/twin/en7523-ppe-twin.json).
+
+What this is not
+  Evidence about the hardware. Every behaviour the GW040-NS has not shown
+  yet is a profile parameter, and a vector is only "expected" under the
+  profile it names. Which profile the silicon follows is what the modem
+  checks (tests/twin/run_ppe_vectors.sh --target device) narrow down.
+
+Usage
+  ppe_ref_model.py --generate OUT.json   write vectors
+  ppe_ref_model.py --check   VEC.json    regenerate and compare (CI)
+  ppe_ref_model.py --run                 run every vector, print summary
+"""
+import argparse
+import copy
+import json
+import sys
+
+# ---- register map (offsets from FE base 0x1fb50000) ----------------------
+FE_BASE = 0x1fb50000
+PPE1 = 0x0c00
+GLO_CFG = PPE1 + 0x200          # 0x0e00
+TB_CFG = PPE1 + 0x21c           # 0x0e1c
+TB_BASE = PPE1 + 0x220          # 0x0e20
+TB_HASH_CFG = PPE1 + 0x250      # 0x0e50
+RAM_CTRL = PPE1 + 0x31c         # 0x0f1c
+RAM_ENTRY0 = PPE1 + 0x320       # 0x0f20 .. 0x0f5c
+
+GLO_EN = 1 << 0
+GLO_BUSY = 1 << 31
+RAM_REQ = 1 << 0
+RAM_WR = 1 << 1
+RAM_ACK = 1 << 31
+RAM_ENTRY_SHIFT = 8
+RAM_ENTRY_MASK = 0xffff << 8
+
+# ---- FOE entry (64 bytes = 16 words, IPv4 HNAPT layout, 950-40) ----------
+WORDS = 16
+SRAM_N = 512
+DRAM_N = 16384                  # driver reserves it; vectors touch a few
+ST_INVALID, ST_UNBIND, ST_BIND, ST_FIN = 0, 1, 2, 3
+IB1_STATE_SHIFT = 28            # AIROHA_FOE_IB1_BIND_STATE GENMASK(29,28)
+IB1_TS_MASK = 0x7fff            # AIROHA_FOE_IB1_BIND_TIMESTAMP GENMASK(14,0)
+W_IB2 = 4                       # ipv4.ib2   @16
+W_DATA = 10                     # ipv4.data  @40  CHANNEL[15:11] = T-CONT
+W_L2C = 11                      # ipv4.l2.common @44: vlan1[15:0], etype[31:16] = GEM
+IB2_PSE_PORT_SHIFT = 5          # GENMASK(8,5)
+IB2_PSE_QOS = 1 << 9
+PSE_GDM2 = 2                    # FE_PSE_PORT_GDM2 (GPON)
+
+SETTLE_MS = 20                  # EN7523_PPE_SETTLE_MS
+BUSY_POLL_US = 100
+BUSY_TIMEOUT_MS = 20
+CANARY = 0x7523c0de
+
+
+def entry(state, gem=None, tcont=0, ts=0):
+    w = [0] * WORDS
+    w[0] = (state << IB1_STATE_SHIFT) | (ts & IB1_TS_MASK)
+    if gem is not None:
+        w[W_IB2] = (PSE_GDM2 << IB2_PSE_PORT_SHIFT) | IB2_PSE_QOS
+        w[W_DATA] = (tcont & 0x1f) << 11
+        w[W_L2C] = (gem & 0xffff) << 16
+    return w
+
+
+def state_of(w):
+    return (w[0] >> IB1_STATE_SHIFT) & 3
+
+
+def gem_of(w):
+    """GEM a bound entry egresses on, None when it goes to the CPU."""
+    port = (w[W_IB2] >> IB2_PSE_PORT_SHIFT) & 0xf
+    if port != PSE_GDM2 or not (w[W_IB2] & IB2_PSE_QOS):
+        return None
+    return (w[W_L2C] >> 16) & 0xffff
+
+
+class Profile:
+    FIELDS = ("busy_covers_wb", "wb_scope", "late_wb", "wb_delay_ms",
+              "sram_stopped", "ack_clear_on_req", "en_clear_stops_lookup",
+              "aging")
+
+    def __init__(self, name, **kw):
+        self.name = name
+        for f in self.FIELDS:
+            setattr(self, f, kw[f])
+
+
+# Keep in sync with en7523-ppe-twin.json "hardware_profiles" (checked).
+PROFILES = {
+    "believed": Profile("believed", busy_covers_wb=True, wb_scope="full",
+                        late_wb="bounded", wb_delay_ms=0.5,
+                        sram_stopped="works", ack_clear_on_req=True,
+                        en_clear_stops_lookup=True, aging="bind_to_unbind"),
+    "busy_short_bounded": Profile("busy_short_bounded", busy_covers_wb=False,
+                                  wb_scope="full", late_wb="bounded",
+                                  wb_delay_ms=5.0, sram_stopped="works",
+                                  ack_clear_on_req=True,
+                                  en_clear_stops_lookup=True,
+                                  aging="bind_to_unbind"),
+    "busy_short_ib1": Profile("busy_short_ib1", busy_covers_wb=False,
+                              wb_scope="ib1", late_wb="unbounded",
+                              wb_delay_ms=None, sram_stopped="works",
+                              ack_clear_on_req=True,
+                              en_clear_stops_lookup=True,
+                              aging="bind_to_unbind"),
+    "busy_short_unbound": Profile("busy_short_unbound", busy_covers_wb=False,
+                                  wb_scope="full", late_wb="unbounded",
+                                  wb_delay_ms=None, sram_stopped="works",
+                                  ack_clear_on_req=True,
+                                  en_clear_stops_lookup=True,
+                                  aging="bind_to_unbind"),
+    "sram_silent": Profile("sram_silent", busy_covers_wb=True,
+                           wb_scope="full", late_wb="bounded",
+                           wb_delay_ms=0.5, sram_stopped="silent",
+                           ack_clear_on_req=True, en_clear_stops_lookup=True,
+                           aging="bind_to_unbind"),
+    "sram_timeout": Profile("sram_timeout", busy_covers_wb=True,
+                            wb_scope="full", late_wb="bounded",
+                            wb_delay_ms=0.5, sram_stopped="timeout",
+                            ack_clear_on_req=True,
+                            en_clear_stops_lookup=True,
+                            aging="bind_to_unbind"),
+}
+
+
+class Ppe:
+    """Register-level PPE model. Time in microseconds."""
+
+    def __init__(self, profile):
+        self.p = profile
+        self.now = 0.0
+        self.glo = 0
+        self.ram_ctrl = 0
+        self.ram_entry = [0] * WORDS
+        self.sram = [[0] * WORDS for _ in range(SRAM_N)]
+        self.dram = {}                    # sw_idx -> words (coherent table)
+        self.inflight = []                # [idx, words, due_us or None]
+        self.trace = []
+        self.forwarded = []               # (time, idx, gem)
+
+    # -- MMIO ------------------------------------------------------------
+    def rd(self, off):
+        if off == GLO_CFG:
+            v = self.glo & ~GLO_BUSY
+            if self.p.busy_covers_wb and self.inflight:
+                v |= GLO_BUSY
+        elif off == RAM_CTRL:
+            v = self.ram_ctrl
+        elif RAM_ENTRY0 <= off < RAM_ENTRY0 + 4 * WORDS:
+            v = self.ram_entry[(off - RAM_ENTRY0) // 4]
+        else:
+            v = 0
+        self.trace.append(("rd", off, v))
+        return v
+
+    def wr(self, off, val):
+        self.trace.append(("wr", off, val))
+        if off == GLO_CFG:
+            self.glo = val & ~GLO_BUSY
+        elif RAM_ENTRY0 <= off < RAM_ENTRY0 + 4 * WORDS:
+            self.ram_entry[(off - RAM_ENTRY0) // 4] = val
+        elif off == RAM_CTRL:
+            self._ram_req(val)
+
+    def _ram_req(self, val):
+        if self.p.ack_clear_on_req:
+            self.ram_ctrl = val & ~RAM_ACK
+        if not (val & RAM_REQ):
+            return
+        idx = (val & RAM_ENTRY_MASK) >> RAM_ENTRY_SHIFT
+        stopped = not (self.glo & GLO_EN)
+        if stopped and self.p.sram_stopped == "timeout":
+            return                          # never ACKs
+        if not (stopped and self.p.sram_stopped == "silent") and idx < SRAM_N:
+            if val & RAM_WR:
+                self.sram[idx] = list(self.ram_entry)
+            else:
+                self.ram_entry = list(self.sram[idx])
+        self.ram_ctrl |= RAM_ACK
+
+    # -- DMA (coherent DRAM table) -----------------------------------------
+    def dma_rd(self, idx):
+        return list(self.dram.get(idx, [0] * WORDS))
+
+    def dma_wr(self, idx, words):
+        self.dram[idx] = list(words)
+
+    # -- data path / time ---------------------------------------------------
+    def _table(self, idx):
+        if idx < SRAM_N:
+            return self.sram[idx]
+        return self.dram.setdefault(idx, [0] * WORDS)
+
+    def packet(self, idx):
+        """One packet hashing to idx. Returns the GEM it was forwarded on,
+        'cpu' (no PPE forwarding) or None (PPE stopped: CPU path)."""
+        if not (self.glo & GLO_EN) and self.p.en_clear_stops_lookup:
+            return None
+        e = self._table(idx)
+        if state_of(e) != ST_BIND:
+            return "cpu"
+        gem = gem_of(e)
+        self.forwarded.append((self.now, idx, gem))
+        due = None if self.p.late_wb == "unbounded" else \
+            self.now + 1000.0 * self.p.wb_delay_ms
+        latched = list(e)
+        latched[0] = (latched[0] & ~IB1_TS_MASK) | (int(self.now) & IB1_TS_MASK)
+        self.inflight.append([idx, latched, due])
+        return gem if gem is not None else "cpu"
+
+    def _land(self, wb):
+        idx, words, _ = wb
+        t = self._table(idx)
+        if self.p.wb_scope == "full":
+            t[:] = words
+        else:
+            t[0] = words[0]
+
+    def tick(self, us):
+        self.now += us
+        keep = []
+        for wb in self.inflight:
+            if wb[2] is not None and wb[2] <= self.now:
+                self._land(wb)
+            else:
+                keep.append(wb)
+        self.inflight = keep
+
+    def release_unbounded(self):
+        """Adversary: land every write-back with no deadline now."""
+        keep = []
+        for wb in self.inflight:
+            if wb[2] is None:
+                self._land(wb)
+            else:
+                keep.append(wb)
+        self.inflight = keep
+
+    def age(self, idx):
+        """Hardware aging of a bound entry (profile 'aging')."""
+        e = self._table(idx)
+        if self.p.aging == "bind_to_unbind" and state_of(e) == ST_BIND:
+            e[0] = (e[0] & ~(3 << IB1_STATE_SHIFT)) | (ST_UNBIND << IB1_STATE_SHIFT)
+
+
+class Driver:
+    """Replica of the 950-40 exp3 gate, MMIO/DMA only."""
+
+    def __init__(self, ppe, sram_n=SRAM_N, dram_idx=()):
+        self.h = ppe
+        self.sram_n = sram_n
+        self.dram_idx = sorted(dram_idx)    # DRAM entries the vector uses
+        self.c = dict(flush_runs=0, flushed_entries=0, wipe_retry=0,
+                      late_writeback=0, sram_selftest_fail=0,
+                      flush_verify_fail=0, engine_busy_timeout=0)
+        self.fault = False
+        self.quiesced = False
+
+    # SRAM port helpers (airoha_ppe_foe_get_entry_locked / commit_sram_entry)
+    def _poll_ack(self):
+        for _ in range(10):                 # 10 us step, 100 us timeout
+            if self.h.rd(RAM_CTRL) & RAM_ACK:
+                return True
+            self.h.tick(10)
+        return False
+
+    def sram_read(self, idx):
+        self.h.wr(RAM_CTRL, (idx << RAM_ENTRY_SHIFT) | RAM_REQ)
+        if not self._poll_ack():
+            return None
+        return [self.h.rd(RAM_ENTRY0 + 4 * i) for i in range(WORDS)]
+
+    def sram_write(self, idx, words):
+        for i, w in enumerate(words):
+            self.h.wr(RAM_ENTRY0 + 4 * i, w)
+        self.h.wr(RAM_CTRL, (idx << RAM_ENTRY_SHIFT) | RAM_WR | RAM_REQ)
+        return self._poll_ack()
+
+    def engine(self, on):
+        v = self.h.rd(GLO_CFG)
+        self.h.wr(GLO_CFG, (v | GLO_EN) if on else (v & ~GLO_EN))
+
+    def engine_on(self):
+        return bool(self.h.rd(GLO_CFG) & GLO_EN)
+
+    def wait_idle(self):
+        waited = 0
+        while self.h.rd(GLO_CFG) & GLO_BUSY:
+            if waited >= BUSY_TIMEOUT_MS * 1000:
+                self.c["engine_busy_timeout"] += 1
+                break
+            self.h.tick(BUSY_POLL_US)
+            waited += BUSY_POLL_US
+        self.h.tick(1000)                   # usleep_range(1000, 2000)
+
+    def wipe(self):
+        bound, ok = 0, True
+        for i in range(self.sram_n):
+            cur = self.sram_read(i) if ok else None
+            if cur is None:
+                ok = False
+            elif state_of(cur) == ST_BIND:
+                bound += 1
+            if ok and not self.sram_write(i, [0] * WORDS):
+                ok = False
+        for i in self.dram_idx:
+            if state_of(self.h.dma_rd(i)) == ST_BIND:
+                bound += 1
+            self.h.dma_wr(i, [0] * WORDS)
+        return bound
+
+    def count_live(self):
+        live, ok = (1 if self.engine_on() else 0), True
+        for i in range(self.sram_n):
+            w = self.sram_read(i) if ok else None
+            if w is None:
+                ok = False
+                live += 1
+            elif state_of(w) != ST_INVALID:
+                live += 1
+        for i in self.dram_idx:
+            if state_of(self.h.dma_rd(i)) != ST_INVALID:
+                live += 1
+        return live
+
+    def selftest(self):
+        if self.sram_n < 2:
+            return True
+        a, b = self.sram_n - 1, self.sram_n - 2
+        pat = [0] + [(CANARY ^ (i * 0x01010101)) & 0xffffffff
+                     for i in range(1, WORDS)]
+        ok = self.sram_write(a, pat)
+        ok = ok and self.sram_write(b, [0] * WORDS)
+        if ok:
+            r = self.sram_read(a)
+            ok = r is not None and r == pat
+        ok = self.sram_write(a, [0] * WORDS) and ok
+        r = self.sram_read(a)
+        return ok and r is not None and not any(r)
+
+    def flush(self, offload_wanted=True):
+        self.quiesced = True
+        self.engine(False)
+        self.wait_idle()
+        live, flushed = 0, 0
+        for t in range(3):
+            if t:
+                self.c["wipe_retry"] += 1
+            flushed += self.wipe()
+            live = self.count_live()
+            if not live:
+                self.h.tick(SETTLE_MS * 1000)
+                live = self.count_live()
+                if live:
+                    self.c["late_writeback"] += 1
+            if not live:
+                break
+            self.wait_idle()
+        if not live and not self.selftest():
+            self.c["sram_selftest_fail"] += 1
+            live = 1
+        self.c["flush_runs"] += 1
+        self.c["flushed_entries"] += flushed
+        if live:
+            self.fault = True
+            self.engine(False)
+            self.c["flush_verify_fail"] += 1
+            return "EIO"
+        if offload_wanted and not self.fault:
+            self.quiesced = False
+            self.engine(True)
+            return "restarted"
+        return "left_off"
+
+    def commit_bind(self, idx, words):
+        """invalidate-first rewrite of a live SRAM entry (commit_entry)."""
+        if self.quiesced or self.fault:
+            return "refused"
+        cur = self.sram_read(idx)
+        if cur is not None and state_of(cur) == ST_BIND:
+            cur[0] &= ~(3 << IB1_STATE_SHIFT)
+            self.sram_write(idx, cur)
+        self.sram_write(idx, words)
+        return "committed"
+
+
+# ---- vectors ----------------------------------------------------------------
+def v_sram_roundtrip(prof, stopped):
+    h = Ppe(PROFILES[prof])
+    d = Driver(h, sram_n=4)
+    if not stopped:
+        h.wr(GLO_CFG, GLO_EN)
+    pat = entry(ST_UNBIND, gem=0x123, tcont=3)
+    w_ok = d.sram_write(2, pat)
+    d.sram_write(1, [0] * WORDS)            # overwrite the data registers
+    r = d.sram_read(2)
+    return dict(write_ack=w_ok, read_ack=r is not None,
+                read_matches=(r == pat))
+
+
+def v_selftest(prof):
+    h = Ppe(PROFILES[prof])
+    d = Driver(h, sram_n=8)
+    return dict(selftest_pass=d.selftest())
+
+
+def _bound_world(prof, sram_n=8, dram=(SRAM_N + 5,)):
+    h = Ppe(PROFILES[prof])
+    d = Driver(h, sram_n=sram_n, dram_idx=dram)
+    h.wr(GLO_CFG, GLO_EN)
+    d.sram_write(3, entry(ST_BIND, gem=0x101, tcont=1))
+    for i in dram:
+        h.dma_wr(i, entry(ST_BIND, gem=0x102, tcont=2))
+    return h, d
+
+
+def v_bind_unbind(prof):
+    h, d = _bound_world(prof)
+    r1 = h.packet(3)
+    r2 = d.commit_bind(3, entry(ST_BIND, gem=0x105, tcont=1))
+    h.tick(10_000)
+    r3 = h.packet(3)
+    d.sram_write(3, [0] * WORDS)            # driver unbind/delete
+    h.tick(10_000)
+    r4 = h.packet(3)
+    return dict(fwd_before=r1, commit=r2, fwd_after_rewrite=r3,
+                fwd_after_delete=r4)
+
+
+def v_flush(prof, unbounded_release=False):
+    h, d = _bound_world(prof)
+    h.packet(3)                              # write-back in flight at stop
+    h.packet(SRAM_N + 5)
+    res = d.flush()
+    if unbounded_release:
+        h.release_unbounded()
+    after = [h.packet(3), h.packet(SRAM_N + 5)]
+    stale = [g for g in after if g not in (None, "cpu")]
+    return dict(result=res, fault=d.fault, engine_on=d.engine_on(),
+                stale_forwarding_after_flush=bool(stale),
+                counters={k: d.c[k] for k in ("wipe_retry", "late_writeback",
+                                              "sram_selftest_fail",
+                                              "flush_verify_fail")})
+
+
+def v_aging(prof):
+    h, d = _bound_world(prof)
+    h.age(3)
+    r = d.sram_read(3)
+    return dict(state_after_age=state_of(r) if r else None,
+                fwd_after_age=h.packet(3))
+
+
+def v_dma_layout(prof):
+    """DRAM table addressing: hw_idx = ppe_dram_entries + sw - sram_n,
+    TB_BASE = foe_dma + sram_n * 64 (airoha_ppe_sw_to_hw_idx / hw_init)."""
+    sw = SRAM_N + 5
+    hw_idx = DRAM_N + sw - SRAM_N
+    return dict(entry_size=64, tb_base_offset=SRAM_N * 64,
+                sw_idx=sw, hw_idx=hw_idx,
+                dma_byte_offset_from_foe_dma=sw * 64)
+
+
+VECTORS = [
+    ("PPE-SRAM-01", "SRAM port round trip, engine running "
+     "(stock FoeDelSramEntryAll path: VERIFIED-STOCK-RE usage)",
+     lambda p: v_sram_roundtrip(p, stopped=False)),
+    ("PPE-SRAM-02", "SRAM port round trip, engine stopped (UNVERIFIED: "
+     "profile field sram_stopped)", lambda p: v_sram_roundtrip(p, stopped=True)),
+    ("PPE-SRAM-03", "exp3 SRAM canary self-test with engine stopped",
+     v_selftest),
+    ("PPE-BIND-01", "bind, invalidate-first rewrite to new GEM, delete",
+     v_bind_unbind),
+    ("PPE-FLUSH-01", "exp3 gate: stop, wait BUSY, wipe, verify, settle, "
+     "re-verify, self-test, restart", lambda p: v_flush(p)),
+    ("PPE-WB-01", "late write-back with no deadline released after the "
+     "flush (adversary)", lambda p: v_flush(p, unbounded_release=True)),
+    ("PPE-AGE-01", "hardware aging of a bound entry (UNVERIFIED)", v_aging),
+    ("PPE-DMA-01", "DRAM table addressing (VERIFIED-SRC)", v_dma_layout),
+]
+
+
+def generate():
+    out = {"schema": "en7523-ppe-vectors/1",
+           "generator": "tests/twin/ppe_ref_model.py",
+           "note": "expected values are model outputs under the named "
+                   "hardware profile, not hardware observations",
+           "vectors": []}
+    for vid, title, fn in VECTORS:
+        res = {}
+        for prof in PROFILES:
+            res[prof] = fn(prof)
+        out["vectors"].append({"id": vid, "title": title,
+                               "expect_by_profile": res})
+    return out
+
+
+def check_safety(vecs):
+    """Safety claims the gate must meet per profile (model level)."""
+    fails = []
+    for v in vecs["vectors"]:
+        if v["id"] not in ("PPE-FLUSH-01", "PPE-WB-01"):
+            continue
+        for prof, r in v["expect_by_profile"].items():
+            residual = prof == "busy_short_unbound" and v["id"] == "PPE-WB-01"
+            if r["stale_forwarding_after_flush"] and not residual:
+                fails.append("%s/%s: stale forwarding after flush" % (v["id"], prof))
+            if residual and not r["stale_forwarding_after_flush"]:
+                fails.append("%s/%s: residual profile no longer shows the "
+                             "hazard (model changed?)" % (v["id"], prof))
+    return fails
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--generate")
+    ap.add_argument("--check")
+    ap.add_argument("--run", action="store_true")
+    a = ap.parse_args()
+    vecs = generate()
+    if a.generate:
+        with open(a.generate, "w") as f:
+            json.dump(vecs, f, indent=1, sort_keys=True)
+            f.write("\n")
+        print("wrote %d vectors x %d profiles" % (len(vecs["vectors"]), len(PROFILES)))
+    if a.check:
+        with open(a.check) as f:
+            ref = json.load(f)
+        if json.loads(json.dumps(vecs, sort_keys=True)) != ref:
+            print("FAIL: %s is stale: regenerate with --generate" % a.check)
+            return 1
+        print("PASS vectors up to date (%d vectors)" % len(vecs["vectors"]))
+    fails = check_safety(vecs)
+    for fl in fails:
+        print("FAIL", fl)
+    if a.run or not (a.generate or a.check):
+        for v in vecs["vectors"]:
+            print("%-12s %s" % (v["id"], v["title"]))
+            for prof, r in v["expect_by_profile"].items():
+                print("    %-18s %s" % (prof, json.dumps(r, sort_keys=True)))
+    if not fails:
+        print("PASS gate safety per profile (model; residual: busy_short_unbound)")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

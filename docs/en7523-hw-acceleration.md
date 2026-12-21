@@ -1,6 +1,6 @@
 # EN7523 hardware acceleration (v1.3.0-gw040ns)
 
-Status: **experimental (v1.3.0-exp2), disabled by default, not validated on
+Status: **experimental (v1.3.0-exp3), disabled by default, not validated on
 physical hardware.**
 v1.3.0 adds host-programmed PPE flow offload for LAN↔GPON traffic (patch
 `950-40`). With the switch off (the default), v1.3.0 forwards traffic exactly
@@ -98,6 +98,14 @@ It also pins these offsets with `static_assert()`:
 - `ipv6.data @40`, `ipv6.ib2 @44`, `ipv6.l2.etype @50`
 
 The build fails if any of them drifts.
+
+**exp3 confirmation [STOCK-RE].** The GW040-NS `hw_nat.ko` from the MTD dump
+(SHA-256 `08d7e292…`) is loaded as `insmod hw_nat.ko SRAM_FOE_NUM=7` with
+the default `PPE_FOE_LEN=64`. That gives `foeSize` 64, 512 SRAM entries and
+BIT(3)=0. Its 64-byte IPv6 fill path writes data@40, ib2@44, SP_TAG@50 and
+SMAC_ID. The 80-byte IPv6 layout of upstream b04cf6cb applies only to
+`PPE_FOE_LEN=80` and is **not** used. Details:
+[`en7523-hw-nat-re.md`](en7523-hw-nat-re.md).
 
 ### 3.2 FOE entry layout used for GPON egress
 
@@ -252,6 +260,27 @@ safe (LAN). Nothing new was found to justify touching GPON TX.
     `flow_offload_mutex → en7523_flush_mutex → ppe_lock → xpon_service_lock`.
   - The OMCI and link paths take only the leaf gate lock and call
     `schedule_work()`.
+- **Gate hardening (exp3).** Based on the stock `hw_nat.ko` reverse
+  engineering ([`en7523-hw-nat-re.md`](en7523-hw-nat-re.md)):
+  - **First start.** `hw_init` no longer sets `PPE_GLO_CFG_EN` on EN7523.
+    The first start runs the same wipe + verify gate as every restart. Stock
+    also clears the whole SRAM at init; before exp3 the engine started on
+    whatever the SRAM held.
+  - **Settle and re-verify.** After a clean read-back, the gate waits
+    20 ms and reads everything back again. A write-back that escaped the
+    BUSY window is caught (`late_writeback`) and the wipe is retried
+    (`wipe_retry`). Stock never polls BUSY, so its semantics are unknown.
+  - **SRAM port self-test.** `REG_PPE_RAM_ENTRY` keeps the last value
+    written. A port that acknowledged without moving data while the engine
+    is stopped would make every read-back look clean. The gate writes a
+    pattern into an INVALID entry, overwrites the data registers, reads the
+    pattern back and clears it. On failure, `sram_selftest_fail` counts it
+    and `fault` latches.
+  - **Fewer timeouts.** After one SRAM port timeout, wipe and verify stop
+    using the port and report the SRAM as unverifiable (fail closed),
+    instead of logging up to 1,500 timeouts.
+  - **Teardown.** `airoha_ppe_deinit()` marks the gate dead under the gate
+    lock before `cancel_work_sync()`, so no flush work is queued after it.
 - **Upstream only.** `airoha_ppe_flow_offload_replace()` accepts a flow only when
   its ingress device is an airoha LAN GDM port, either directly or through a DSA
   user port. Everything else stays on the CPU path: GPON→LAN, PPPoE or VLAN over
@@ -269,6 +298,8 @@ safe (LAN). Nothing new was found to justify touching GPON TX.
     counted by reading SRAM back from the hardware.
   - gate: `quiesce_events`, `commit_quiesced`, `flush_verify_fail`,
     `engine_busy_timeout`
+  - hardware evidence (exp3): `wipe_retry`, `late_writeback`,
+    `sram_selftest_fail`
   - refusals: `replace_gated`, `commit_gated`, `gpon_lookup_miss`,
     `gpon_pcp_reject`, `gpon_dir_reject`, `ingress_reject`
   - revalidation: `gpon_revalidate_update`, `gpon_revalidate_drop`
@@ -386,7 +417,7 @@ default is off, so LAN, SSH, LuCI and failsafe keep the v1.2.0 behaviour.
 
 ---
 
-## 10. Safety audit of 950-40 (v1.3.0-exp1, updated for exp2)
+## 10. Safety audit of 950-40 (v1.3.0-exp1, updated for exp2 and exp3)
 
 Every finding below comes from reading the patched source. None of it has been
 tested on hardware.
@@ -409,6 +440,11 @@ tested on hardware.
 | GEM/T-CONT IPv4 | CHANNEL/QID in `ipv4.data@40`, GEM in `l2.etype@46` | matches stock |
 | GEM/T-CONT IPv6 | `ipv6.data@40`, `ib2@44`, `etype@50` | matches stock (IPv6 off by default) |
 | OMCI change | service rebuild → flush GPON entries; every rebind re-resolved | OK |
+| First engine start | exp2: `hw_init` set `PPE_GLO_CFG_EN` with the SRAM content unverified | **fixed (exp3)**: engine started only by the verified gate |
+| Silent SRAM port while stopped | exp2 read-back could return the zeros it had just written | **fixed (exp3)**: SRAM port self-test, fail closed |
+| Late write-back past BUSY | exp2 relied on BUSY (+1–2 ms) | **narrowed (exp3)**: 20 ms settle + second read-back; unbounded full-entry write-back stays residual (§11) |
+| Teardown vs quiesce | a quiesce racing `deinit` could queue work after `cancel_work_sync()` | **fixed (exp3)**: `en7523_dead` under the gate lock |
+| Runtime delete vs write-back | a full-entry write-back could undo a `DESTROY` (same GEM, policy only) | profile-dependent; stock deletes in place, which points to ib1-only write-back [INFERRED]; device check in §11 |
 | O5 loss | was not handled | **fixed**: bind refused without carrier; exp2 stops the engine in the link callback |
 | PPPoE reconnect / VLAN change | netdev teardown removes the nft flows (`FLOW_CLS_DESTROY`); new flows are revalidated | OK (standard flowtable) |
 | Downstream | ingress check by ifindex only matched the raw xPON netdev | **fixed**: LAN ingress allow-list, downstream impossible |
@@ -418,7 +454,7 @@ tested on hardware.
 | Fallback | every refusal returns `-EOPNOTSUPP` → nft keeps the software flow | OK |
 | Optical safety | `airoha_xpon.c`, `airoha_ploam.c` and `airoha_gpon_omci.c` are not touched; in `airoha_eth.c` the xPON link and service paths only gain a call that clears `PPE_GLO_CFG_EN` and queues work | unchanged |
 
-### 10.1 How the races were tested (exp2)
+### 10.1 How the races were tested (exp2, exp3)
 
 - `tests/model_ppe_gate.py` checks the engine-gate protocol exhaustively,
   over every interleaving of these agents:
@@ -435,12 +471,30 @@ tested on hardware.
   - **I2:** after a successful disable, the PPE forwards nothing.
 
   Results:
-  - exp2 holds in all 32,004 reachable states.
+  - exp2 holds in all 30,031 reachable states (exp3: 37,699) under the
+    believed profile.
   - The exp1 protocol violates I2. This shows the checker can find faults.
   - Mutation testing removed each exp2 protection in turn. Removing either the
     engine stop or the BUSY wait gives a violation. The other protections are
     defence in depth under the model.
   - The model checks the protocol at lock granularity. **It is not the C code.**
+  - **exp3:** the same checker runs under **hardware behaviour profiles**:
+    - BUSY covering write-backs or not;
+    - bounded or unbounded late write-back;
+    - full or ib1-only write-back;
+    - an SRAM port that is silent while stopped.
+
+    Results:
+    - exp3 holds under every profile except one residual case: an unbounded
+      **full-entry** late write-back, which no software can close.
+    - exp2 violates I1 under `busy_short_bounded` and `sram_silent`.
+    - Removing the exp3 settle step or the self-test is caught under the
+      matching profile.
+
+    **A model PASS is not hardware evidence.**
+- `tests/twin/` holds a register-level reference model of the PPE, vectors
+  and a runner that works on a host, in the QEMU twin and on the modem. See
+  [`en7523-ppe-twin-spec.md`](en7523-ppe-twin-spec.md).
 - `tests/test_accel_preflight.sh` runs the real `gw040ns-accel` (busybox ash,
   or dash in CI) against a fake device: `omcictl`, EN7571 diag, sysfs, VLAN proc
   files and PPE debugfs. It covers 33 cases.
@@ -454,30 +508,28 @@ tested on hardware.
 
 ## 11. Remaining hardware-only uncertainties
 
-None of these can be settled without the modem:
+None of these is settled without the modem. Each one is a field of the
+hardware behaviour profiles (`tests/twin/en7523-ppe-twin.json`). exp3 is
+built to fail closed, never open, whichever profile turns out true.
 
-1. **`PPE_GLO_CFG_EN` clear = full stop.** This assumes clearing the bit stops
-   every lookup and that the PPE then passes packets to the CPU.
-   - In favour: v1.2.0 runs with the bit at 0 and LAN GDM forwarding set to
-     PPE1.
-   - Untested: clearing the bit **while traffic is flowing**.
-2. **`PPE_GLO_CFG_BUSY` (bit 31) semantics on EN7523.** The model shows that
-   waiting for in-flight write-backs is load-bearing for the service-change
-   path, where the engine is restarted right after the wipe. If BUSY does not
-   cover them, a late write-back can still resurrect an entry; the extra
-   1–2 ms only narrows that window.
-   - The disable→enable path does not depend on BUSY: enable re-wipes first.
-   - `engine_busy_timeout` counts BUSY polls that never cleared.
-3. **PPE write-back width.** The model assumes the worst case, that the PPE may
-   write back the whole entry. The real PPE probably writes back only `ib1`.
-   Either way, nothing writes back while the engine is off.
-4. **SRAM read/write port (`REG_PPE_RAM_CTRL`).** It is used for read-back with
-   the engine stopped. Stock and upstream use it while running.
-5. **Stopping and restarting the engine at runtime** is not done by stock
-   `hw_nat.ko`, which keeps the PPE running. Two things are unknown:
-   - whether any PPE state other than the FOE table (for example the hash
-     seed or the bind rate) needs re-initialisation;
-   - whether frequent stops (OMCI churn) hurt throughput.
-6. Everything in §9: the GEM/T-CONT QDMA hardware-forward path, PPPoE, and
-   IPv6.
+| # | Unknown | Stock RE says | exp3 behaviour if unfavourable | Cheapest device check |
+|---|---|---|---|---|
+| 1 | `PPE_GLO_CFG_EN`=0 **under traffic** stops all lookups | stock clears EN only at module exit, after redirecting GDM forwarding away from the PPE | v1.2.0 already runs with EN=0 and LAN GDM → PPE1 [HW, static]; under traffic unknown | enable once, `disable` under iperf: no stall, `engine 0`, `bound 0` |
+| 2 | BUSY (bit 31) covers in-flight write-back | stock never reads BUSY | settle 20 ms + re-read; counted in `late_writeback` | `late_writeback`/`engine_busy_timeout` after a few cycles |
+| 3 | write-back width (full vs ib1) | stock deletes entries in place under traffic → ib1-only likely [INFERRED] | full + unbounded is the one **residual** profile | fw4 reload under traffic, then `bound` must fall to 0 |
+| 4 | SRAM port with EN=0 | stock uses it only with EN=1; upstream probe flush writes it with EN=0 | self-test fails → `fault` latched, offload stays off (v1.2.0 path) | `dmesg` probe flush has no timeouts; after one enable `sram_selftest_fail 0` |
+| 5 | runtime stop/restart is safe for other PPE state | stock never restarts at runtime | only the table is reinitialised | throughput after `disable`/`enable` |
+| 6 | `TB_HASH_CFG` BIT(24) (stock sets it on HIR 12) | EN7523 = HIR 12 [INFERRED from thermal.ko] | not set by 950-40: hash placement/capacity only | read-only `devmem 0x1fb50e50` |
+| 7 | QDMA GEM/T-CONT hardware-forward path, PPPoE, IPv6 | — | see §9 | see §9 |
 
+**Minimum hardware session.** Everything else is covered offline.
+
+1. Run `run_ppe_vectors.sh --target device` with offload off. It is read
+   only.
+2. Enable offload once, run traffic, then run
+   `run_ppe_vectors.sh --target device --cycle`.
+3. Reload the firewall under traffic and read `bound`.
+4. Run the §8 throughput test.
+
+Mask the kernel command line (stock U-Boot credentials) before sharing any
+`dmesg`.
