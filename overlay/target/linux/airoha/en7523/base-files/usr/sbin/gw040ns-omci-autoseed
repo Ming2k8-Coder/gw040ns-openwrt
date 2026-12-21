@@ -1,9 +1,12 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Auto-seed OMCI identity from stock reservearea Proline block (fail-closed on invalid data).
-# Verified offsets in mtd11 (reservearea):
+# Opt-in utility to seed empty OMCI identity fields from stock reservearea Proline block.
+# Disabled by default on first boot until verified across additional GW040-NS hardware revisions.
+#
+# Observed offsets on a single stock GW040-NS V1 reservearea dump (unverified across all variants):
 #   0x14002c (8B, NUL-terminated): Model / hardware_version (e.g. GW040-NS)
 #   0x14029c (12B, NUL-terminated): GPON Serial (e.g. VNPTxxxxxxxx, first 4 chars = vendor_id)
+# Note: software_version_0/1 and equipment_id are NOT fabricated or auto-populated here.
 
 set -eu
 
@@ -16,10 +19,6 @@ fi
 
 [ -n "$RESERVE_DEV" ] && [ -r "$RESERVE_DEV" ] || exit 0
 
-# Only auto-seed when serial is currently unset/empty (never overwrite manual user config)
-cur_serial="$(uci -q get omci.main.serial 2>/dev/null || true)"
-[ -z "$cur_serial" ] || exit 0
-
 read_ascii_field() {
 	dd if="$RESERVE_DEV" bs=1 skip="$1" count="$2" 2>/dev/null | tr -d '\000\r\n'
 }
@@ -31,18 +30,19 @@ hw_ver="$(read_ascii_field 1310764 8)"    # 0x14002c
 printf '%s' "$serial" | grep -Eq '^[A-Z0-9]{4}[0-9A-Fa-f]{8}$' || exit 0
 vendor_id="$(printf '%s' "$serial" | cut -c1-4)"
 
-if ! printf '%s' "$hw_ver" | grep -Eq '^[A-Za-z0-9_-]{4,16}$'; then
-	hw_ver="GW040-NS"
-fi
+uci -q get omci.main >/dev/null 2>&1 || exit 0
 
-if uci -q get omci.main >/dev/null 2>&1; then
-	uci -q batch <<-EOF
-		set omci.main.serial='$serial'
-		set omci.main.vendor_id='$vendor_id'
-		set omci.main.hardware_version='$hw_ver'
-		set omci.main.equipment_id='$hw_ver'
-		set omci.main.software_version_0='G040E5VN0T0203'
-		set omci.main.software_version_1='G040E5VN0T0203'
-		commit omci
-	EOF
+set_if_empty() {
+	local key="$1" val="$2" cur
+	cur="$(uci -q get "omci.main.$key" 2>/dev/null || true)"
+	if [ -z "$cur" ] && [ -n "$val" ]; then
+		uci -q set "omci.main.$key=$val"
+	fi
+}
+
+set_if_empty serial "$serial"
+set_if_empty vendor_id "$vendor_id"
+if printf '%s' "$hw_ver" | grep -Eq '^[A-Za-z0-9_-]{4,16}$'; then
+	set_if_empty hardware_version "$hw_ver"
 fi
+uci -q commit omci
