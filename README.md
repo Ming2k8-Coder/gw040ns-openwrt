@@ -102,4 +102,4 @@ Mọi đóng góp về kernel patch, tối ưu OMCI/GPON, hoặc tài liệu đ�
 
 ## 📄 Giấy phép
 
-Phát hành theo giấy phép **[GPL-2.0-or-later](LICENSE)** (tương thích với nhân Linux và OpenWrt).
+Phát hành theo giấy phép **[MIT License](LICENSE)** (riêng phần kernel patch & overlay tuân theo `GPL-2.0-or-later` của nhân Linux/OpenWrt).
