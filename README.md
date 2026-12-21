@@ -3,6 +3,7 @@
 **Ngôn ngữ:** **Tiếng Việt** | [English](README.en.md)
 
 [![Latest Release](https://img.shields.io/github/v/release/gianguyen14/gw040ns-openwrt?label=Latest%20Stable)](https://github.com/gianguyen14/gw040ns-openwrt/releases/latest)
+[![CI Verify](https://github.com/gianguyen14/gw040ns-openwrt/actions/workflows/ci-verify.yml/badge.svg)](https://github.com/gianguyen14/gw040ns-openwrt/actions/workflows/ci-verify.yml)
 [![Kernel](https://img.shields.io/badge/Linux-6.18.54-blue)](https://github.com/gianguyen14/gw040ns-openwrt)
 [![Platform](https://img.shields.io/badge/SoC-Airoha%20EN7523-informational)](docs/hardware-and-flash.md)
 
@@ -12,6 +13,8 @@ Firmware **OpenWrt (Linux 6.18.54)** hoàn chỉnh, tối ưu hiệu năng và k
 > **Bản phát hành chính thức mới nhất: [`v1.2.0-gw040ns`](https://github.com/gianguyen14/gw040ns-openwrt/releases/tag/v1.2.0-gw040ns) (Latest Stable — commit `a97b29a`)**
 > - **Đã xác minh trên phần cứng thật GW040-NS (`gw040ns-validate`: `PASS=9, WARN=0, FAIL=0`)**: GPON O5 ổn định, OMCI `generic` hoạt động, 0 cảnh báo quang học (BOSA alarms = 0), khớp 1:1 QDMA TX enqueue/completion, 0 QDMA/DMA drops, đủ 8 WAN TX BQL subqueues (`limit_min = 32768`), SMP IRQ affinity hoạt động, RAM khả dụng khỏe, và toàn bộ bảng phân vùng dual-slot MTD gốc nguyên vẹn.
 > - **Kiến trúc Dual-Slot A/B an toàn**: Giữ nguyên 100% U-Boot gốc (`mtd0`), `romfile`, dữ liệu hiệu chuẩn Wi-Fi/quang (`reservearea`) và Firmware gốc VNPT tại **Slot A (`tclinux`)** ở chế độ `read-only`. OpenWrt chỉ ghi vào **Slot B (`tclinux_slave`, 30 MiB)** theo định dạng **`HDR2` + FIT** chuẩn U-Boot gốc và quay về FW gốc bằng 1 lệnh (`gw040ns-bootflag stock`).
+
+**Mục lục:** [1. Tải Firmware](#1-tải-firmware-mới-nhất-v120-gw040ns) · [2. Phần cứng & Tính năng](#2-thông-số-phần-cứng--tính-năng-hỗ-trợ) · [3. Điểm nổi bật kỹ thuật](#3-điểm-nổi-bật-kỹ-thuật-v10x--v120)
 
 ---
 
