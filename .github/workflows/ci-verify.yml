@@ -51,6 +51,9 @@ jobs:
       - name: Shell syntax, gw040ns-bootflag sandbox & platform.sh HDR2 CRC32 tests
         run: bash tests/test_shell_scripts.sh
 
+      - name: Release packaging, NUL-safe SHA256SUMS & atomic fail-closed mock tests
+        run: bash tests/test_release_packaging.sh
+
       - name: Upstream 7-commit series applies with git am on pinned OpenWrt
         run: bash tests/test_upstream_series.sh
 
