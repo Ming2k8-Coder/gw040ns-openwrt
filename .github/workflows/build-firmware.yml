@@ -114,7 +114,7 @@ jobs:
   release:
     name: Publish Draft GitHub Release & Changelog
     needs: build-firmware
-    if: inputs.create_draft_release == true && inputs.release_tag != ''
+    if: inputs.create_draft_release == true && inputs.release_tag != '' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -140,4 +140,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           REPO: ${{ github.repository }}
-        run: bash scripts/package-release.sh release-assets "$RELEASE_TAG" "$REPO"
+          EXPECTED_SHA: ${{ github.sha }}
+        run: bash scripts/package-release.sh release-assets "$RELEASE_TAG" "$REPO" "$EXPECTED_SHA"
