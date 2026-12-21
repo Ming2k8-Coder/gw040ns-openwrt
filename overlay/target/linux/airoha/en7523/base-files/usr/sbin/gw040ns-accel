@@ -62,6 +62,7 @@ BOB_DIAG=${GW040NS_ACCEL_BOB_DIAG:-/sys/kernel/debug/0-0070/diag}
 SYSNET=${GW040NS_ACCEL_SYSNET:-/sys/class/net}
 PROCVLAN=${GW040NS_ACCEL_PROCVLAN:-/proc/net/vlan}
 ETCDIR=${GW040NS_ACCEL_ETCDIR:-/etc}
+TC=${GW040NS_ACCEL_TC:-tc}
 
 # omcictl "key: value" -> value ("" when absent)
 ofield() { echo "$1" | awk -v k="$2:" '$1 == k {print $2; exit}'; }
@@ -127,10 +128,11 @@ preflight() {
 	done
 
 	# The PPE path bypasses Linux qdiscs: refuse when WAN shaping is set up.
-	if command -v tc >/dev/null 2>&1; then
+	if command -v "$TC" >/dev/null 2>&1; then
 		for d in "$SYSNET"/*; do
 			v=${d##*/}
-			if tc qdisc show dev "$v" 2>/dev/null | grep -Eqw 'cake|htb|hfsc|tbf|drr|qfq|ingress|clsact'; then
+			if "$TC" qdisc show dev "$v" 2>/dev/null |
+			   awk '$1 == "qdisc" && $2 ~ /^(cake|htb|hfsc|tbf|drr|qfq|ingress|clsact)$/ {f=1} END {exit !f}'; then
 				case "$v" in lo|br-lan|lan[0-9]*|eth0) continue ;; esac
 				echo "shaping/qdisc on $v would be bypassed by the PPE (SQM/QoS active)"
 				return 1

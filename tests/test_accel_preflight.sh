@@ -10,6 +10,8 @@ cd "$(dirname "$0")/.."
 ACCEL=overlay/target/linux/airoha/en7523/base-files/usr/sbin/gw040ns-accel
 SH=sh
 command -v busybox >/dev/null 2>&1 && SH="busybox sh"	# OpenWrt runs ash
+# Fake tools are passed by absolute path: a busybox built with standalone
+# shell would otherwise run its own applet (tc, logger) instead of PATH.
 
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
@@ -81,7 +83,7 @@ run() {
 		GW040NS_ACCEL_PARAMS="$D/params" GW040NS_ACCEL_DBG="$D/dbg" \
 		GW040NS_ACCEL_OMCICTL=omcictl GW040NS_ACCEL_BOB_DIAG="$D/diag" \
 		GW040NS_ACCEL_SYSNET="$D/net" GW040NS_ACCEL_PROCVLAN="$D/vlan" \
-		GW040NS_ACCEL_ETCDIR="$D/etc" \
+		GW040NS_ACCEL_ETCDIR="$D/etc" GW040NS_ACCEL_TC="$D/bin/tc" \
 		$SH "$ACCEL" "$@" 2>&1
 }
 
