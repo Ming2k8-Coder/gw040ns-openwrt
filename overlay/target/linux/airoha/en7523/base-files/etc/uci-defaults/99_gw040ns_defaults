@@ -20,6 +20,7 @@ if uci -q get omci.main >/dev/null; then
 		set omci.main.olt_profile_force='unspecified'
 		commit omci
 	EOF
+	/usr/sbin/gw040ns-omci-autoseed || true
 fi
 
 if uci -q get firewall.@defaults[0] >/dev/null; then
