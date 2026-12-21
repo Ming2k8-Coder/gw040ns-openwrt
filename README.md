@@ -17,7 +17,7 @@
 
 Firmware **OpenWrt (Linux 6.18.54)** hoàn chỉnh cho GPON ONT **VNPT iGate GW040-NS (V1)** — đã xác minh **GPON O5 + OMCI `generic` + PPPoE IPv4/IPv6** trên phần cứng thật (`gw040ns-validate`: `PASS=9, WARN=0, FAIL=0`).
 
-[Tải Firmware](#-tải-firmware-v120-gw040ns) · [Phần cứng](#-thông-số-phần-cứng) · [Cài đặt nhanh](#-thiết-lập-nhanh-gpon--pppoe-vnpt) · [Changelog](CHANGELOG.md) · [Tài liệu](docs/hardware-and-flash.md)
+[Tải Firmware](#-tải-firmware-v120-gw040ns) · [Phần cứng](#-thông-số-phần-cứng) · [Cài đặt nhanh](#-thiết-lập-nhanh-gpon--pppoe-vnpt) · [Build](#-reproducible-build) · [Changelog](CHANGELOG.md) · [Tài liệu](docs/hardware-and-flash.md)
 
 </div>
 
@@ -75,3 +75,31 @@ uci set network.wan.username='<user_pppoe>'
 uci set network.wan.password='<pass_pppoe>'
 uci commit network && /etc/init.d/network restart
 ```
+
+---
+
+## 🛠️ Reproducible Build
+
+```sh
+git clone --object-format=sha256 https://github.com/gianguyen14/gw040ns-openwrt.git
+cd gw040ns-openwrt
+./scripts/build.sh
+```
+
+Xem chi tiết tùy chọn `ramboot` và CI verification tại [.github/workflows/build-firmware.yml](.github/workflows/build-firmware.yml) và [.github/workflows/ci-verify.yml](.github/workflows/ci-verify.yml).
+
+---
+
+## 🤝 Đóng góp & Contributors
+
+Mọi đóng góp về kernel patch, tối ưu OMCI/GPON, hoặc tài liệu đều được hoan nghênh qua Pull Request.
+
+<a href="https://github.com/gianguyen14/gw040ns-openwrt/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=gianguyen14/gw040ns-openwrt" alt="Contributors" />
+</a>
+
+---
+
+## 📄 Giấy phép
+
+Phát hành theo giấy phép **[GPL-2.0-or-later](LICENSE)** (tương thích với nhân Linux và OpenWrt).
