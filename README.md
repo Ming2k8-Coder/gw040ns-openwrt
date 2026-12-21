@@ -78,7 +78,7 @@ omcictl apply
 omcictl status | grep -E 'state|agent-operational|olt-profile|bosa-alarms'
 dmesg | grep -E 'OMCI Class 171|GEM port' | tail -n 20
 
-# 3. Cấu hình PPPoE WAN trên eth1.226 (MTU 1492, IPv4/IPv6)
+# 3. Cấu hình PPPoE WAN (thay 226 bằng PON VLAN thực tế OLT cấp; 226 là ví dụ Nokia ISAM)
 uci set network.wan=interface
 uci set network.wan.proto='pppoe'
 uci set network.wan.device='eth1.226'
@@ -100,7 +100,7 @@ gw040ns-validate
 Yêu cầu máy Linux (Debian/Ubuntu) đã cài bộ công cụ biên dịch OpenWrt (`build-essential`, `git`, `python3`, `device-tree-compiler`, `swig`, `unzip`, `zstd`, `libncurses-dev`, `gawk`, `file`, `rsync`).
 
 ```sh
-git clone --object-format=sha256 https://github.com/gianguyen14/gw040ns-openwrt.git
+git clone https://github.com/gianguyen14/gw040ns-openwrt.git
 cd gw040ns-openwrt
 
 # 1. Clone OpenWrt đúng commit gốc, cập nhật feeds và áp toàn bộ overlay + config
@@ -137,12 +137,21 @@ python3 ./scripts/verify-hdr2-fit.py releases/gw040-ns/openwrt-airoha-en7523-vnp
 | `950-32` | Khởi tạo GPON S1 Sleep Window (`GPON_SLEEP_CNT=0xffffffff`, `GPON_SLEEP_GLB_CFG BIT(30)`) | Phần cứng |
 | `950-33` | Sửa đơn vị token bucket shift EN7523 WAN egress trTCM (`1024 << shift`: `CBS=5`, `PBS=6`) | Phần cứng |
 | `950-34` | Xuất chỉ-đọc 6 thanh ghi QDMA congestion & PSE buffer qua `ethtool -S eth1` | Phần cứng |
-| `950-35` | WAN BQL `min_limit=32768`, cô lập OMCI `skip_bql`, sửa `wake_netdev_txqs()`, `dma_wmb()` | Phần cứng |
-| `950-36` | Gom `netdev_tx_completed_queue()` theo TX subqueue mỗi NAPI poll ngoài `q->lock` | Phần cứng + C test |
-| `950-37` | Bộ phân loại dịch vụ GPON **RCU O(1)** (`vid_map[0..4095]` + slow-path + OOM fallback) | Phần cứng + C test |
-| `950-38` | Chuyển 25 hot-path TX counters sang per-CPU `u64_stats_sync` (tránh contention `atomic64_t`) | Phần cứng |
-| `950-39` | `dma_sync_single_for_cpu(..., len, dir)` đúng độ dài gói RX (~90% ít cache invalidation) | Phần cứng |
-| SMP/Sysctl | Gán động IRQ `airoha_eth.0`/`airoha_eth.4` → CPU1 (tách khỏi `mt7915e` trên CPU0) | Phần cứng |
+| `950-35` | WAN BQL `min_limit=32768`, cô lập OMCI `skip_bql`, sửa `wake_netdev_txqs()`, `dma_wmb()` | Xác minh phần cứng (`v1.1.3-exp1`, `v1.2.0`) |
+| `950-36` | Gom `netdev_tx_completed_queue()` theo TX subqueue mỗi NAPI poll ngoài `q->lock` | Xác minh phần cứng + C unit test |
+| `950-37` | Bộ phân loại dịch vụ GPON **RCU O(1)** (`vid_map[0..4095]` + slow-path + OOM fallback) | C equivalence test + phần cứng (`v1.2.0`) |
+| `950-38` | Chuyển 25 hot-path TX counters sang per-CPU `u64_stats_sync` (tránh contention `atomic64_t`) | Static audit + phần cứng (`v1.2.0`) |
+| `950-39` | `dma_sync_single_for_cpu(..., len, dir)` đúng độ dài gói RX (~90% ít cache invalidation) | Source audit + phần cứng (`v1.2.0`) |
+| SMP/Sysctl | Gán động IRQ `airoha_eth.0`/`airoha_eth.4` → CPU1 (tách khỏi `mt7915e` trên CPU0) | Xác minh phần cứng (`v1.2.0`) |
+
+</details>
+
+<details>
+<summary><b>2b. Giới hạn vận hành & Khuyến nghị cứu hộ (UART / OLT / Offload)</b></summary>
+
+- **OLT khác:** Mới xác minh trực tiếp trên OLT VNPT Nokia ISAM (`generic` profile); các OLT khác (Huawei/ZTE/Alcatel) chưa kiểm thử thực địa.
+- **Hardware Offload:** PPE/WED và `flow_offloading_hw` bị tắt để tránh deadlock/mất gói GPON WAN; chỉ dùng software flow offload (`flow_offloading=1`).
+- **UART & Recovery:** Bootloader gốc (`G040E500000003`) **không có HTTP/button recovery** — khuyến nghị có sẵn cáp UART (`115200 8N1`) và sao lưu 12 phân vùng MTD trước khi flash lần đầu. OpenWrt Failsafe dùng cổng **LAN 1**, kèm `81_gw040ns_overlay_guard` chống mất cấu hình khi JFFS2 lỗi I/O.
 
 </details>
 
@@ -186,4 +195,4 @@ Mọi đóng góp về kernel patch, tối ưu OMCI/GPON, hoặc tài liệu đ�
 
 ## 📄 Giấy phép
 
-Phát hành theo giấy phép **[MIT License](LICENSE)** (riêng phần kernel patch & overlay tuân theo `GPL-2.0-or-later` khi tích hợp vào OpenWrt).
+Phát hành theo giấy phép **[MIT License](LICENSE)** (riêng phần kernel patch & overlay tuân theo `GPL-2.0-or-later` khi tích hợp vào OpenWrt). Logo `igate-logo.png` được vẽ lại vector từ nhãn hiệu sản phẩm VNPT iGate; `openwrt-logo.png` là biểu tượng dự án OpenWrt.

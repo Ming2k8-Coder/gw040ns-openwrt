@@ -78,7 +78,7 @@ omcictl apply
 omcictl status | grep -E 'state|agent-operational|olt-profile|bosa-alarms'
 dmesg | grep -E 'OMCI Class 171|GEM port' | tail -n 20
 
-# 3. Configure PPPoE WAN on eth1.226 (MTU 1492, IPv4/IPv6)
+# 3. Configure PPPoE WAN (replace 226 with your OLT's actual PON VLAN; 226 is a Nokia ISAM example)
 uci set network.wan=interface
 uci set network.wan.proto='pppoe'
 uci set network.wan.device='eth1.226'
@@ -100,7 +100,7 @@ gw040ns-validate
 Requires a Linux host (Debian/Ubuntu) with OpenWrt build dependencies (`build-essential`, `git`, `python3`, `device-tree-compiler`, `swig`, `unzip`, `zstd`, `libncurses-dev`, `gawk`, `file`, `rsync`).
 
 ```sh
-git clone --object-format=sha256 https://github.com/gianguyen14/gw040ns-openwrt.git
+git clone https://github.com/gianguyen14/gw040ns-openwrt.git
 cd gw040ns-openwrt
 
 # 1. Clone pinned OpenWrt, update feeds, and apply overlay + config
@@ -137,12 +137,21 @@ python3 ./scripts/verify-hdr2-fit.py releases/gw040-ns/openwrt-airoha-en7523-vnp
 | `950-32` | GPON S1 Sleep Window init (`GPON_SLEEP_CNT=0xffffffff`, `GPON_SLEEP_GLB_CFG BIT(30)`) | Hardware |
 | `950-33` | Fix EN7523 WAN egress trTCM bucket shift (`1024 << shift`: `CBS=5`, `PBS=6`) | Hardware |
 | `950-34` | Expose 6 read-only QDMA congestion & PSE buffer registers via `ethtool -S eth1` | Hardware |
-| `950-35` | WAN BQL `min_limit=32768`, OMCI `skip_bql`, `wake_netdev_txqs()` fix, `dma_wmb()` | Hardware |
-| `950-36` | Per-subqueue TX completion batching per NAPI poll outside `q->lock` | Hardware + C test |
-| `950-37` | **RCU O(1)** GPON service classifier (`vid_map[0..4095]` + slow-path + OOM fallback) | Hardware + C test |
-| `950-38` | Per-CPU `u64_stats_sync` for 25 hot-path TX counters (removes `atomic64_t` contention) | Hardware |
-| `950-39` | Exact-length `dma_sync_single_for_cpu()` on QDMA RX (~90% fewer cache invalidations) | Hardware |
-| SMP/Sysctl | Dynamic `airoha_eth.0`/`airoha_eth.4` IRQ affinity → CPU1 (isolated from `mt7915e` on CPU0) | Hardware |
+| `950-35` | WAN BQL `min_limit=32768`, OMCI `skip_bql`, `wake_netdev_txqs()` fix, `dma_wmb()` | Hardware (`v1.1.3-exp1`, `v1.2.0`) |
+| `950-36` | Per-subqueue TX completion batching per NAPI poll outside `q->lock` | Hardware + C unit test |
+| `950-37` | **RCU O(1)** GPON service classifier (`vid_map[0..4095]` + slow-path + OOM fallback) | C equivalence test + hardware (`v1.2.0`) |
+| `950-38` | Per-CPU `u64_stats_sync` for 25 hot-path TX counters (removes `atomic64_t` contention) | Static audit + hardware (`v1.2.0`) |
+| `950-39` | Exact-length `dma_sync_single_for_cpu()` on QDMA RX (~90% fewer cache invalidations) | Source audit + hardware (`v1.2.0`) |
+| SMP/Sysctl | Dynamic `airoha_eth.0`/`airoha_eth.4` IRQ affinity → CPU1 (isolated from `mt7915e` on CPU0) | Hardware (`v1.2.0`) |
+
+</details>
+
+<details>
+<summary><b>2b. Operational Limits & Recovery Recommendations (UART / OLT / Offload)</b></summary>
+
+- **Other OLTs:** Verified on VNPT Nokia ISAM (`generic` profile); other OLT vendors (Huawei/ZTE/Alcatel) remain untested in the field.
+- **Hardware Offload:** PPE/WED and `flow_offloading_hw` are disabled to avoid GPON WAN deadlocks/drops; software flow offloading (`flow_offloading=1`) is used instead.
+- **UART & Recovery:** Stock U-Boot (`G040E500000003`) has **no HTTP/button recovery** — keep a UART adapter (`115200 8N1`) ready and back up all 12 MTD partitions before first flash. OpenWrt Failsafe uses **LAN 1**, and `81_gw040ns_overlay_guard` protects `/overlay` on JFFS2 I/O errors.
 
 </details>
 
@@ -186,4 +195,4 @@ Pull Requests for kernel patches, OMCI/GPON improvements, and documentation are 
 
 ## 📄 License
 
-Licensed under the **[MIT License](LICENSE)** (kernel patches and OpenWrt overlay components follow `GPL-2.0-or-later`).
+Licensed under the **[MIT License](LICENSE)** (kernel patches and OpenWrt overlay components follow `GPL-2.0-or-later`). `igate-logo.png` is vector-traced from VNPT iGate product branding; `openwrt-logo.png` is the OpenWrt project icon.
