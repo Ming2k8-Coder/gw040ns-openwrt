@@ -1,39 +1,18 @@
-# Opt-in TR-069 / CWMP Compatibility (Firmware Upgrade Blocked)
+# TR-069 / CWMP Compatibility Research Notes (Untested, Disabled by Default)
 
 > [!WARNING]
-> **Opt-in Only (Disabled by Default):** TR-069 (`cwmp`) is **not** included in default `gw040ns-openwrt` builds. Enabling an ISP ACS allows remote configuration reads/writes (PPPoE, Wi-Fi SSID/password, reboot). Only enable this if you explicitly require ISP ACS compatibility.
+> **Research Note Only — Untested on GW040-NS:** TR-069 / CWMP is **disabled and excluded** from default `gw040ns-openwrt` builds. Connecting to an ISP ACS grants remote read/write access to device configuration (PPPoE, Wi-Fi SSID/passphrase, reboot) and exposes sensitive identifiers (GPON Serial, MAC, credentials) to the ACS. Do not enable without auditing your specific client build.
 
 ---
 
-## 1. Architecture & Safety Rules
+## 1. Open Research Areas Before Any Opt-in Integration
 
-1. **Block `RPC Download` (Firmware Upgrades):** Stock VNPT `userfs/bin/tr69` accepts ACS firmware pushes. On OpenWrt (`easycwmp` / `icwmp`), you **must** disable firmware upgrade handling and reject `RPC Download` (`FileType = 1 Firmware Upgrade Image`) with CWMP fault **`9001 Request denied`** so an ISP ACS cannot flash stock firmware over Slot B or brick the unit.
-2. **Data Model Gap:** Stock firmware exposes vendor-specific parameters (`X_*` / Proline-backed fields). Standard OpenWrt CWMP (`TR-098` / `TR-181`) covers generic `Device.*` / `InternetGatewayDevice.*` objects; vendor-specific ACS queries may return `9005 Invalid Parameter Name` unless explicitly mapped.
-3. **Protected Partitions:** Keep `mtd0` (`bootloader`), `mtd1` (`romfile`), `tclinux`, and `reservearea` `read-only` in DTS regardless of CWMP state.
-
----
-
-## 2. Minimal Opt-in Setup (`easycwmp`)
-
-```sh
-# Install open-source CWMP client (optional)
-opkg update
-opkg install easycwmp
-
-# Configure ACS URL & credentials (replace with your own authorized values)
-uci set easycwmp.@acs[0].url='https://acs.example.invalid/cwmp'
-uci set easycwmp.@acs[0].username='YOUR_ACS_USER'
-uci set easycwmp.@acs[0].password='YOUR_ACS_PASS'
-uci set easycwmp.@acs[0].periodic_enable='1'
-uci set easycwmp.@acs[0].periodic_interval='3600'
-uci commit easycwmp
-```
-
-### Blocking Firmware Downloads
-In `/usr/share/easycwmp/functions/download` (or custom RPC handler), return fault `9001` (`Request denied`) before invoking any flash/`sysupgrade` helper:
-
-```sh
-# Reject all ACS firmware upgrade attempts (CWMP fault 9001)
-easycwmp_download_fault 9001 "Firmware upgrade via TR-069 is disabled on OpenWrt"
-return 1
-```
+1. **Firmware Upgrade Protection Beyond `RPC Download`:**
+   - Stock VNPT `userfs/bin/tr69` accepts ACS firmware pushes. Simply rejecting `RPC Download` (`FileType = 1 Firmware Upgrade Image`, e.g. CWMP fault `9001 Request denied`) is **not sufficient** by itself.
+   - Any opt-in CWMP client (`easycwmp`, `icwmp`, `bbfd`, etc.) must also be audited for all other remote upgrade or execution paths—such as vendor-specific `X_*` RPCs, `SetParameterValues` hooks, `ScheduleInform` / `TransferComplete` triggers, or `sysupgrade` helper scripts—and verified to return `9001` in live tests with the exact client version.
+2. **Data Model Compatibility (`TR-098` / `TR-181` vs Vendor `X_*`):**
+   - Stock firmware exposes EcoNet/VNPT vendor-specific parameters (`X_*` / Proline-backed fields). Generic OpenWrt CWMP data models only cover standard objects and will return `9005 Invalid Parameter Name` for unmapped vendor queries.
+3. **Package Manager & Client Config Verification:**
+   - Exact package installation commands (`opkg` vs `apk` on newer OpenWrt snapshots), UCI schema keys, and RPC handler paths vary by OpenWrt release and CWMP client version, and must be verified against the target build before writing an installation guide.
+4. **Protected MTD Partitions:**
+   - Regardless of userspace management agents, keep `mtd0` (`bootloader`), `mtd1` (`romfile`), `tclinux`, and `reservearea` `read-only` in DTS.
