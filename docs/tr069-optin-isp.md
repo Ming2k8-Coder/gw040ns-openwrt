@@ -16,3 +16,13 @@
    - Exact package installation commands (`opkg` vs `apk` on newer OpenWrt snapshots), UCI schema keys, and RPC handler paths vary by OpenWrt release and CWMP client version, and must be verified against the target build before writing an installation guide.
 4. **Protected MTD Partitions:**
    - Regardless of userspace management agents, keep `mtd0` (`bootloader`), `mtd1` (`romfile`), `tclinux`, and `reservearea` `read-only` in DTS.
+
+---
+
+## 2. Static Observations from Stock `userfs/bin/tr69` (Sanitized)
+
+Static string inspection of the stock `userfs/bin/tr69` binary (`ELF32 ARM`, `1,621,268` bytes) confirms why blocking `RPC Download` alone is insufficient without partition and hook isolation:
+
+- **Dual Data Model & Vendor Extensions:** Contains `219` `Device.*` / `InternetGatewayDevice.*` strings, including vendor-specific `X_CT-COM_*` nodes alongside standard `Download` (`cwmpDownloadResponse()` / `cwmpDownloadContinue()`), `AddObject`, `DeleteObject`, and `GetRPCMethods` handlers.
+- **Direct MTD & `romfile` Write Paths:** References `/userfs/bin/mtd writeflash ...`, `/userfs/bin/mtd erasesector ...`, `/userfs/bin/mtd write %s romfile`, AES-encrypted `romfile` staging paths (`/tmp/var/romfile.cfg`, `/tmp/ct_store_romfile.conf`), and `tcapi` backend state.
+- **Proline Mutation Hook:** References `/usr/bin/prolinecmd xponpwd set %s`, underscoring why `reservearea` and `romfile` must remain `read-only` in OpenWrt DTS.
