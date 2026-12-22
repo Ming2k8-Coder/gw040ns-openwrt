@@ -32,6 +32,22 @@ vendor_id="$(printf '%s' "$serial" | cut -c1-4)"
 
 uci -q get omci.main >/dev/null 2>&1 || exit 0
 
+cur_serial="$(uci -q get omci.main.serial 2>/dev/null || true)"
+cur_vendor="$(uci -q get omci.main.vendor_id 2>/dev/null || true)"
+
+# Fail-closed on identity conflict between existing manual config and reservearea
+if [ -n "$cur_vendor" ] && [ "$cur_vendor" != "$vendor_id" ]; then
+	echo "gw040ns-omci-autoseed: existing vendor_id ($cur_vendor) conflicts with reservearea ($vendor_id); aborting" >&2
+	exit 0
+fi
+if [ -n "$cur_serial" ]; then
+	cur_prefix="$(printf '%s' "$cur_serial" | cut -c1-4)"
+	if [ "$cur_prefix" != "$vendor_id" ]; then
+		echo "gw040ns-omci-autoseed: existing serial prefix ($cur_prefix) conflicts with reservearea ($vendor_id); aborting" >&2
+		exit 0
+	fi
+fi
+
 set_if_empty() {
 	local key="$1" val="$2" cur
 	cur="$(uci -q get "omci.main.$key" 2>/dev/null || true)"

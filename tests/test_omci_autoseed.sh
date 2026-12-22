@@ -53,13 +53,31 @@ if grep -qE "^omci\.main\.(equipment_id|software_version_0|software_version_1)="
 fi
 echo "[PASS] 1. Valid synthetic reservearea seeds serial, vendor_id, hardware_version only"
 
-# 2. Partial manual config: vendor_id & hardware_version already set -> only empty serial is filled
+# 2a. Conflicting vendor_id already set -> abort fail-closed (do not mix vendor_id=CUST with serial=ABCD...)
 printf 'omci.main.vendor_id=CUST\nomci.main.hardware_version=CUSTOM-HW\n' > "$UCI_STATE"
-PATH="$MOCK_BIN:$PATH" sh "$SCRIPT" "$BIN"
-grep -qx "omci.main.serial=ABCD12345678" "$UCI_STATE"
+PATH="$MOCK_BIN:$PATH" sh "$SCRIPT" "$BIN" 2>/dev/null
+if grep -q "^omci.main.serial=" "$UCI_STATE"; then
+    echo "FAIL: conflicting vendor_id should prevent seeding serial" >&2; exit 1
+fi
 grep -qx "omci.main.vendor_id=CUST" "$UCI_STATE"
 grep -qx "omci.main.hardware_version=CUSTOM-HW" "$UCI_STATE"
-echo "[PASS] 2. Partial manual config preserved (only empty fields populated)"
+echo "[PASS] 2a. Conflicting vendor_id aborts fail-closed without seeding mismatched serial"
+
+# 2b. Conflicting serial already set -> abort fail-closed (do not mix serial=CUST... with vendor_id=ABCD)
+printf 'omci.main.serial=CUST99999999\n' > "$UCI_STATE"
+PATH="$MOCK_BIN:$PATH" sh "$SCRIPT" "$BIN" 2>/dev/null
+if grep -q "^omci.main.vendor_id=" "$UCI_STATE"; then
+    echo "FAIL: conflicting serial should prevent seeding vendor_id" >&2; exit 1
+fi
+grep -qx "omci.main.serial=CUST99999999" "$UCI_STATE"
+echo "[PASS] 2b. Conflicting serial aborts fail-closed without seeding mismatched vendor_id"
+
+# 2c. Matching vendor_id already set -> fills empty serial cleanly
+printf 'omci.main.vendor_id=ABCD\n' > "$UCI_STATE"
+PATH="$MOCK_BIN:$PATH" sh "$SCRIPT" "$BIN"
+grep -qx "omci.main.serial=ABCD12345678" "$UCI_STATE"
+grep -qx "omci.main.vendor_id=ABCD" "$UCI_STATE"
+echo "[PASS] 2c. Matching vendor_id allows seeding consistent serial"
 
 # 3. Invalid/corrupt serial in reservearea must fail-closed (leave empty)
 : > "$UCI_STATE"
