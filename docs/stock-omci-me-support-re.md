@@ -1,7 +1,7 @@
 # Stock OMCI Libraries (`libapi_omci_lib.so` / `libapi_omci_adpt.so`) Static Observations (Sanitized)
 
 > [!NOTE]
-> **Scope:** Static symbol/string observations extracted from stock VNPT GW040-NS userspace OMCI shared libraries (`ELF32 ARM`). Contains **no** proprietary binaries, GPON serials, or personal identifiers.
+> **Scope & Limitations:** Static symbol/string observations extracted from stock VNPT GW040-NS userspace OMCI shared libraries (`ELF32 ARM`; exact full firmware version unverified, partial `G040E5...` strings; **untested at runtime**). Contains **no** proprietary binaries, GPON serials, or personal identifiers.
 
 ## 1. Library Inventory
 
@@ -28,4 +28,4 @@
 
 ## 3. Relevance for OpenWrt (`omci-agent`)
 
-Confirms which OMCI capabilities stock VNPT firmware exposes to the OLT (notably `connectivity_cap`, `omcc_version`, `802.1p` mapper, `Extended Multicast`, `IP Host`, `PPTP Ethernet UNI`, and `PPPoE` WAN attributes) when debugging non-`generic` OLT profiles or IPTV/multicast provisioning.
+The presence of these symbols/strings indicates named candidate functions exist in the stock libraries; it **does not verify** that each ME is registered, queried by the OLT, or active at runtime on the device. The list is intended solely as a research reference (e.g. `connectivity_cap`, `omcc_version`, `802.1p` mapper, `Extended Multicast`, `IP Host`, `PPTP Ethernet UNI`, and `PPPoE` WAN attributes) when investigating non-`generic` OLT profiles or IPTV/multicast provisioning.
