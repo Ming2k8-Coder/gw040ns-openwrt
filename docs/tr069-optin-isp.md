@@ -8,7 +8,7 @@
 ## 1. Open Research Areas Before Any Opt-in Integration
 
 1. **Firmware Upgrade Protection Beyond `RPC Download`:**
-   - Stock VNPT `userfs/bin/tr69` accepts ACS firmware pushes. Simply rejecting `RPC Download` (`FileType = 1 Firmware Upgrade Image`, e.g. CWMP fault `9001 Request denied`) is **not sufficient** by itself.
+   - Stock VNPT `userfs/bin/tr69` contains `Download` / firmware-upgrade string references (runtime handling unverified). Simply rejecting `RPC Download` (`FileType = 1 Firmware Upgrade Image`, e.g. CWMP fault `9001 Request denied`) is **not sufficient** by itself.
    - Any opt-in CWMP client (`easycwmp`, `icwmp`, `bbfd`, etc.) must also be audited for all other remote upgrade or execution paths—such as vendor-specific `X_*` RPCs, `SetParameterValues` hooks, `ScheduleInform` / `TransferComplete` triggers, or `sysupgrade` helper scripts—and verified to return `9001` in live tests with the exact client version.
 2. **Data Model Compatibility (`TR-098` / `TR-181` vs Vendor `X_*`):**
    - Stock firmware exposes EcoNet/VNPT vendor-specific parameters (`X_*` / Proline-backed fields). Generic OpenWrt CWMP data models only cover standard objects and will return `9005 Invalid Parameter Name` for unmapped vendor queries.
@@ -21,8 +21,8 @@
 
 ## 2. Static Observations from Stock `userfs/bin/tr69` (Sanitized)
 
-Static string inspection of the stock `userfs/bin/tr69` binary (`ELF32 ARM`, `1,621,268` bytes) confirms why blocking `RPC Download` alone is insufficient without partition and hook isolation:
+Static string inspection of the stock `userfs/bin/tr69` binary (`ELF32 ARM`, `1,621,268` bytes; exact full firmware version unverified, partial `G040E5...` strings) shows **candidate references only**—static strings do not by themselves prove runtime execution paths, permissions, ACS reachability, or effective protection on hardware:
 
-- **Dual Data Model & Vendor Extensions:** Contains `219` `Device.*` / `InternetGatewayDevice.*` strings, including vendor-specific `X_CT-COM_*` nodes alongside standard `Download` (`cwmpDownloadResponse()` / `cwmpDownloadContinue()`), `AddObject`, `DeleteObject`, and `GetRPCMethods` handlers.
-- **Direct MTD & `romfile` Write Paths:** References `/userfs/bin/mtd writeflash ...`, `/userfs/bin/mtd erasesector ...`, `/userfs/bin/mtd write %s romfile`, AES-encrypted `romfile` staging paths (`/tmp/var/romfile.cfg`, `/tmp/ct_store_romfile.conf`), and `tcapi` backend state.
-- **Proline Mutation Hook:** References `/usr/bin/prolinecmd xponpwd set %s`, underscoring why `reservearea` and `romfile` must remain `read-only` in OpenWrt DTS.
+- **Dual Data Model & Vendor Extensions:** Contains `219` `Device.*` / `InternetGatewayDevice.*` string references, including vendor-specific `X_CT-COM_*` strings alongside `Download` (`cwmpDownloadResponse()` / `cwmpDownloadContinue()`), `AddObject`, `DeleteObject`, and `GetRPCMethods` strings.
+- **Direct MTD & `romfile` String References:** Contains candidate command/path strings such as `/userfs/bin/mtd writeflash ...`, `/userfs/bin/mtd erasesector ...`, `/userfs/bin/mtd write %s romfile`, AES-related `romfile` strings (`/tmp/var/romfile.cfg`, `/tmp/ct_store_romfile.conf`), and `tcapi` references.
+- **Proline String Reference:** Contains `/usr/bin/prolinecmd xponpwd set %s` as a static string reference (runtime invocation unverified), underscoring why keeping `reservearea` and `romfile` `read-only` in OpenWrt DTS is a prudent safeguard.
